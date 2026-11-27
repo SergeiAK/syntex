@@ -16161,13 +16161,11 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                         if (sessionFfmpegVideoFormats.contains(videoFormatKey(format))) {
                             return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
                         }
-                        // MPEG-4 with global motion compensation goes to FFmpeg up front: a device
-                        // decoder that does not implement GMC either fails on it - the case the
-                        // session set answers - or, like Amlogic's, plays it as squares and never
-                        // says so (see Mpeg4VideoObjectLayer).
-                        if (MimeTypes.VIDEO_MP4V.equals(format.sampleMimeType)
-                                && FfmpegVideoDecoder.isAvailable()
-                                && Mpeg4VideoObjectLayer.usesGmc(format.initializationData)) {
+                        // SD MPEG-1/2, MPEG-4 ASP, H.263 (< 720 lines) and any MPEG-4 with GMC go to
+                        // FFmpeg up front: GMC is decoded as squares on Amlogic without failing, and
+                        // legacy SD codecs avoid box hardware-decoder quirks (see FfmpegVideoPolicy).
+                        if (FfmpegVideoDecoder.supportsMime(format.sampleMimeType)
+                                && FfmpegVideoPolicy.preferUpFront(format)) {
                             return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
                         }
                         return super.supportsFormat(selector, format);
