@@ -47,7 +47,7 @@ import java.util.Locale;
  *
  * Input is split by device idiom, because one step size cannot serve both: a finger crossing the
  * narrow phone panel covers the whole ± range, so a raw drag moves the value in ragged sub-second
- * hops. Dragging therefore snaps to whole seconds, while the fine {@code stepSec} stays reachable
+ * hops. Dragging therefore snaps to coarser steps, while the fine {@code stepSec} stays reachable
  * through the ± buttons. A remote gets the coarse step instead: a focused slider answers left and
  * right itself, so the ± buttons beside it cannot be reached by a D-pad at all — the step a press
  * moves is sized for that in {@link #addLine}.
@@ -497,7 +497,8 @@ final class OffsetPanel {
         final int onSurface = MaterialColors.getColor(ctx, R.attr.colorOnSurface, Color.WHITE);
         final int progressMax = (int) Math.round(2 * maxSec / stepSec);
         final int mid = progressMax / 2;
-        final int dragSnap = Math.max(1, (int) Math.round(1 / stepSec)); // drag resolution: 1 s
+        // Keep subsecond corrections reachable on a short range such as audio timing.
+        final int dragSnap = Math.max(1, (int) Math.round(Math.min(1, maxSec / 15) / stepSec));
         final double[] current = {line.initialSec};
 
         final TextView value = new TextView(ctx);
@@ -604,7 +605,7 @@ final class OffsetPanel {
             final int progress = Math.round(v);
             int p = progress;
             if (dragging[0]) {
-                // Snap the finger to whole seconds. setValue re-enters with fromUser=false, so the
+                // Snap the finger to coarser steps. setValue re-enters with fromUser=false, so the
                 // value is applied here and the nested callback is a no-op.
                 p = Math.round((float) p / dragSnap) * dragSnap;
                 if (p != progress) {

@@ -670,6 +670,7 @@
     <string name="browse_place_share_optional">все</string>
     <string name="browse_place_rename">Переименовать</string>
     <string name="pref_audio_sync">Задержка звука</string>
+    <string name="file_audio_offset">Поправка звука для этого файла</string>
     <string name="pref_audio_sync_passthrough">Задержка звука при прямой передаче</string>
     <string name="audio_sync_ms">%1$s мс</string>
     <string name="pref_screen_orientation">Ориентация экрана</string>

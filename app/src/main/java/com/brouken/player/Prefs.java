@@ -24,6 +24,7 @@ import androidx.media3.ui.CaptionStyleCompat;
 import com.brouken.player.update.UpdateInfo;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 class Prefs {
     // Previously used
@@ -1345,19 +1347,28 @@ class Prefs {
         editor.apply();
     }
 
-    /**
-     * The delay set from the player's sound panel, for the route it was set on. Written as a string,
-     * like the list on the settings screen writes it — a value between the list's steps is still read
-     * back, and the screen names it in milliseconds.
-     */
-    public void updateAudioSync(final boolean passthrough, final int ms) {
-        if (passthrough) {
-            this.audioPassthroughSyncMs = ms;
+    int fileAudioOffsetMs(@Nullable final String fileKey) {
+        return fileKey == null ? 0 : audioOffsetMemory().getInt(audioOffsetKey(fileKey), 0);
+    }
+
+    void rememberFileAudioOffset(final String fileKey, final int ms) {
+        final SharedPreferences.Editor editor = audioOffsetMemory().edit();
+        final String key = audioOffsetKey(fileKey);
+        if (ms == 0) {
+            editor.remove(key);
         } else {
-            this.audioSyncMs = ms;
+            editor.putInt(key, ms);
         }
-        mSharedPreferences.edit().putString(passthrough ? PREF_KEY_AUDIO_PASSTHROUGH_SYNC_MS
-                : PREF_KEY_AUDIO_SYNC_MS, String.valueOf(ms)).apply();
+        editor.apply();
+    }
+
+    private SharedPreferences audioOffsetMemory() {
+        return mContext.getSharedPreferences("audio_offset_memory", Context.MODE_PRIVATE);
+    }
+
+    private static String audioOffsetKey(final String fileKey) {
+        // Avoid storing another copy of a media URL, which may contain a token.
+        return UUID.nameUUIDFromBytes(fileKey.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     public void updateBrightness(final int brightness) {

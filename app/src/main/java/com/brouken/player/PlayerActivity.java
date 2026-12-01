@@ -1382,6 +1382,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     // The audio delay: the settings list's own reach, in a step fine enough for lips.
     private static final double AUDIO_SYNC_MAX_SEC = 1.5;
     private static final double AUDIO_SYNC_STEP_SEC = 0.05;
+    @Nullable
+    private String audioOffsetFileKey;
+    private int fileAudioOffsetMs;
     // Subtitle timing offset (seconds, positive = subtitles later) — session-only like the skip offset
     // above. Applied by SubtitleOffsetRenderer, which is rebuilt with the player and re-seeded from here.
     private double subtitleOffsetSec = 0;
@@ -5682,16 +5685,15 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         return subtitleOffsetMemory;
     }
 
-    /** The current item's key for the offset memory: its sync key, the same on every box. */
+    /** The current item's key for the timing memories. */
     @Nullable
-    private String currentSubtitleOffsetFileKey() {
-        final MediaItem item = player == null ? null : player.getCurrentMediaItem();
+    private static String offsetFileKey(@Nullable final MediaItem item) {
         return item == null || item.localConfiguration == null
                 ? null : SyncKey.of(item.localConfiguration.uri.toString());
     }
 
     private void rememberSubtitleOffset(int line, double sec) {
-        final String fileKey = currentSubtitleOffsetFileKey();
+        final String fileKey = offsetFileKey(player == null ? null : player.getCurrentMediaItem());
         subtitleOffsetMemory().remember(fileKey, currentSeriesKey(), line, sec);
         subtitleOffsetFileKey = fileKey;
     }
@@ -5701,7 +5703,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
      * from the series is said on screen — it was set on another episode, and may not fit this one.
      */
     private void restoreSubtitleOffsets() {
-        final String fileKey = currentSubtitleOffsetFileKey();
+        final String fileKey = offsetFileKey(player == null ? null : player.getCurrentMediaItem());
         if (fileKey == null || fileKey.equals(subtitleOffsetFileKey)) {
             return;
         }
@@ -14502,18 +14504,20 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         }
     }
 
-    /** The delay of the route playing now, in milliseconds. */
-    private int audioSyncMs() {
-        return audioSink != null && audioSink.isPassthrough()
-                ? mPrefs.audioPassthroughSyncMs : mPrefs.audioSyncMs;
+    private void restoreFileAudioOffset(@Nullable final MediaItem item) {
+        final String fileKey = offsetFileKey(item);
+        if (!Objects.equals(audioOffsetFileKey, fileKey) && soundDialog != null
+                && soundDialog.isShowing()) {
+            soundDialog.dismiss();
+        }
+        audioOffsetFileKey = fileKey;
+        fileAudioOffsetMs = mPrefs.fileAudioOffsetMs(fileKey);
+        applyFileAudioOffset();
     }
 
-    /** Moves the delay of the route playing now, live and for good. */
-    private void applyAudioSync(final double sec) {
-        final boolean passthrough = audioSink != null && audioSink.isPassthrough();
-        mPrefs.updateAudioSync(passthrough, (int) Math.round(sec * 1000));
+    private void applyFileAudioOffset() {
         if (audioSink != null) {
-            audioSink.setSyncMs(mPrefs.audioSyncMs, mPrefs.audioPassthroughSyncMs);
+            audioSink.setFileOffsetMs(fileAudioOffsetMs);
         }
     }
 
@@ -14526,9 +14530,8 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         if (centreBoostOn()) {
             on.add(getString(R.string.sound_summary_centre_boost));
         }
-        final int syncMs = audioSyncMs();
-        if (syncMs != 0) {
-            on.add(OffsetPanel.format(this, syncMs / 1000.0));
+        if (fileAudioOffsetMs != 0) {
+            on.add(OffsetPanel.format(this, fileAudioOffsetMs / 1000.0));
         }
         return on.isEmpty() ? null : TextUtils.join(" · ", on);
     }
@@ -14540,16 +14543,12 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 on, settings, picked);
     }
 
-    /**
-     * The two switches of the settings screen's audio section, for this session only: reached from
-     * the film, forgotten with it. The settings stay where the lasting answer is given.
-     */
+    /** Session-only switches and a remembered timing correction for the current file. */
     private void showSoundPanel() {
         if (soundDialog != null) {
             soundDialog.dismiss();
         }
-        soundDialog = OffsetPanel.create(this, ui, getString(R.string.sound_session_title),
-                AUDIO_SYNC_MAX_SEC, AUDIO_SYNC_STEP_SEC, new OffsetPanel.Toggle[]{
+        final OffsetPanel.Toggle[] toggles = {
                 soundToggle(R.string.pref_dynamic_range, R.string.pref_dynamic_range_on,
                         R.string.pref_dynamic_range_off, dynamicRangeOn(), mPrefs.dynamicRange,
                         value -> {
@@ -14561,13 +14560,23 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                         value -> {
                             centreBoostSession = value;
                             applySoundSession();
-                        })},
-                // The delay of the route playing now, and kept: a late sound is a fact about the
-                // television or the receiver, not about this film. Named after the route, since the
-                // settings keep one value for each and this moves only one of them.
-                new OffsetPanel.Line(getString(audioSink != null && audioSink.isPassthrough()
-                        ? R.string.pref_audio_sync_passthrough : R.string.pref_audio_sync),
-                        audioSyncMs() / 1000.0, this::applyAudioSync));
+                        })
+        };
+        final String fileKey = audioOffsetFileKey;
+        final String title = getString(R.string.sound_session_title);
+        if (fileKey == null) {
+            soundDialog = OffsetPanel.create(this, ui, title, toggles);
+        } else {
+            soundDialog = OffsetPanel.create(this, ui, title, AUDIO_SYNC_MAX_SEC, AUDIO_SYNC_STEP_SEC,
+                    toggles, new OffsetPanel.Line(getString(R.string.file_audio_offset),
+                            fileAudioOffsetMs / 1000.0, sec -> {
+                                if (fileKey.equals(audioOffsetFileKey)) {
+                                    fileAudioOffsetMs = (int) Math.round(sec * 1000);
+                                    mPrefs.rememberFileAudioOffset(fileKey, fileAudioOffsetMs);
+                                    applyFileAudioOffset();
+                                }
+                            }));
+        }
         showPickerDialog(soundDialog);
     }
 
@@ -15767,10 +15776,10 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         // early means, not a bug to clamp away: the renderer position starts around 1e12 microseconds
         // (the period offset), so nothing here can reach zero to be clamped in the first place.
         //
-        // Volatile and settable: the sound panel moves them mid-film, read on the playback thread on the
-        // next position query, so the picture slides into the new place without a rebuild.
-        private volatile long decodedOffsetUs;
-        private volatile long passthroughOffsetUs;
+        private final long decodedOffsetUs;
+        private final long passthroughOffsetUs;
+        // The sound panel changes this on the app thread; playback reads it on each position query.
+        private volatile long fileOffsetUs;
 
         AudioPassthroughDenylistSink(AudioSink sink, Set<String> initiallyDenied, boolean forceDecode,
                                      int decodedSyncMs, int passthroughSyncMs) {
@@ -15784,7 +15793,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         @Override
         public long getCurrentPositionUs(boolean sourceEnded) {
             final long position = super.getCurrentPositionUs(sourceEnded);
-            final long offset = passthrough ? passthroughOffsetUs : decodedOffsetUs;
+            final long offset = (passthrough ? passthroughOffsetUs : decodedOffsetUs) + fileOffsetUs;
             // The sentinel is Long.MIN_VALUE: shifting it would turn "no position yet" into a number.
             if (offset == 0 || position == AudioSink.CURRENT_POSITION_NOT_SET) {
                 return position;
@@ -15807,9 +15816,8 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             return passthrough;
         }
 
-        void setSyncMs(int decodedSyncMs, int passthroughSyncMs) {
-            decodedOffsetUs = decodedSyncMs * 1000L;
-            passthroughOffsetUs = passthroughSyncMs * 1000L;
+        void setFileOffsetMs(int fileOffsetMs) {
+            fileOffsetUs = fileOffsetMs * 1000L;
         }
 
         @Override
@@ -16911,6 +16919,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         player.addAnalyticsListener(playbackStats);
         player.setVideoFrameMetadataListener(frameTimesListener);
         // The item set above made its transition before the listener was there to trace it.
+        restoreFileAudioOffset(player.getCurrentMediaItem());
         final Uri startUri = currentMediaUri();
         if (startUri != null) {
             Utils.log("media=" + Utils.reportUri(startUri, mPrefs.maskReports));
@@ -18154,6 +18163,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
 
         @Override
         public void onMediaItemTransition(MediaItem mediaItem, int reason) {
+            restoreFileAudioOffset(mediaItem);
             steppedHiddenAtMs = controllerVisibleFully && !steppedFromCard ? 0 : SystemClock.uptimeMillis();
             Utils.log("controls: step to item " + player.getCurrentMediaItemIndex() + ", panel "
                     + (controllerVisibleFully ? "up" : "down") + (steppedFromCard ? ", from the card" : ""));
