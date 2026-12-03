@@ -47,6 +47,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.media.audiofx.AudioEffect;
 import android.media.audiofx.LoudnessEnhancer;
 import android.net.Uri;
@@ -627,6 +628,14 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             Utils.log("video input: " + format.sampleMimeType + " " + format.codecs + " "
                     + format.width + "x" + format.height
                     + (evaluation != null ? " reuse=" + evaluation.result : ""));
+            if (player != null && playerView != null
+                    && eventTime.windowIndex == player.getCurrentMediaItemIndex()
+                    && Objects.equals(manualZoomUri, currentMediaUri())) {
+                manualZoomVideoFormat = format;
+                if (manualZoom != null) {
+                    applyManualZoomScale();
+                }
+            }
         }
 
         @Override
@@ -831,6 +840,13 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     public static float playerVolume = 100f;
     private boolean isScaling = false;
     private boolean isScaleStarting = false;
+    private Uri manualZoomUri;
+    private ManualZoom manualZoom;
+    private Dialog manualZoomDialog;
+    private Format manualZoomVideoFormat;
+    private Format manualZoomDecodedFormat;
+    private int manualZoomDecodedTransfer;
+    private volatile int manualZoomMediaGeneration;
     private float scaleFactor = 1.0f;
     // Preference state as it was when the settings screen opened, see openSettings()
     private Map<String, ?> settingsBefore;
@@ -5345,6 +5361,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             updateRoomBadge();
             updateOverlayClock();
             updateSubtitleLayout();
+            playerView.useManualZoomTexture(false);
             playerView.setScale(1.f);
             mReceiver = new BroadcastReceiver() {
                 @Override
@@ -5370,7 +5387,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             // comes back by itself on the next poll while a segment is still current.
             updateOverlayClock();
             updateRoomBadge();
-            if (mPrefs.aspectRatio > 0) {
+            if (manualZoom != null) {
+                applyStoredFrameMode();
+            } else if (mPrefs.aspectRatio > 0) {
                 playerView.applyAspectMode(mPrefs.resizeMode, mPrefs.aspectRatio);
             } else if (mPrefs.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
                 playerView.setScale(mPrefs.scale);
@@ -15959,6 +15978,10 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             player.removeAnalyticsListener(playbackInfoListener);
             player.clearMediaItems();
             player.release();
+            if (playerView != null) {
+                playerView.removeManualZoomTexture();
+            }
+            clearManualZoomVideoFormat();
             player = null;
             audioSink = null;
             boostProcessor = null;
@@ -16917,9 +16940,12 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         player.addAnalyticsListener(playbackInfoListener);
         playbackStats = new PlaybackStatsListener(/* keepHistory= */ false, /* callback= */ null);
         player.addAnalyticsListener(playbackStats);
-        player.setVideoFrameMetadataListener(frameTimesListener);
+        setPlaybackFrameListener(player);
         // The item set above made its transition before the listener was there to trace it.
         restoreFileAudioOffset(player.getCurrentMediaItem());
+        if (loadFileManualZoom(player.getCurrentMediaItem())) {
+            applyStoredFrameMode();
+        }
         final Uri startUri = currentMediaUri();
         if (startUri != null) {
             Utils.log("media=" + Utils.reportUri(startUri, mPrefs.maskReports));
@@ -17345,15 +17371,13 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 // Not from a player that has no tracks yet (one held after an error, never prepared):
                 // getSelectedTrack would answer "#none" and switch the subtitles off for the retry.
                 if (!player.getCurrentTracks().isEmpty()) {
-                    mPrefs.updateMeta(getSelectedTrack(C.TRACK_TYPE_AUDIO),
+                    rememberFrameMode();
+                    mPrefs.updatePlaybackMeta(getSelectedTrack(C.TRACK_TYPE_AUDIO),
                             // A painted subtitle is on screen with no track selected, so getSelectedTrack
                             // answers "#none" — which reads back as "the viewer chose off" and disables the
                             // very track the next rebuild restores from mPrefs.subtitleUri. Null means no
                             // choice recorded, letting that track's DEFAULT flag select it as a fresh open does.
                             paintedSubtitleUri != null ? null : savedTextChoice(),
-                            playerView.getResizeMode(),
-                            playerView.getVideoSurfaceView().getScaleX(),
-                            currentAspectRatio,
                             // The viewer's speed, not the one a room may be nudging to close a gap —
                             // otherwise leaving mid-correction remembers 1.05× as a preference.
                             userSpeed());
@@ -17865,6 +17889,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         if (save) {
             savePlayer();
         }
+        loadFileManualZoom(null);
 
         if (player != null) {
             notifyAudioSessionUpdate(false);
@@ -17883,6 +17908,10 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             player.removeAnalyticsListener(playbackInfoListener);
             player.clearMediaItems();
             player.release();
+            if (playerView != null) {
+                playerView.removeManualZoomTexture();
+            }
+            clearManualZoomVideoFormat();
             player = null;
             audioSink = null;
             boostProcessor = null;
@@ -18180,9 +18209,18 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             // The next item may be another series at the same size, which onVideoSizeChanged never
             // reports: its frame is brought back here.
             final String frameSeries = currentSeriesKey();
-            if (mPrefs.aspectClass >= 0 && playerView != null && !isScaling
-                    && !Objects.equals(frameSeries, mPrefs.frameSeriesKey)) {
+            final boolean zoomChanged = loadFileManualZoom(mediaItem);
+            if (zoomChanged && isScaling) {
+                isScaling = false;
+                isScaleStarting = false;
+                playerView.post(playerView.textClearRunnable);
+            }
+            final boolean seriesChanged = mPrefs.aspectClass >= 0 && !isScaling
+                    && !Objects.equals(frameSeries, mPrefs.frameSeriesKey);
+            if (seriesChanged) {
                 mPrefs.loadFrameMode(mPrefs.aspectClass, frameSeries);
+            }
+            if (playerView != null && (seriesChanged || zoomChanged)) {
                 applyStoredFrameMode();
             }
             // The link rides the trace so the app log names the file too, masked as the setting says.
@@ -22437,6 +22475,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     }
 
     private void scaleStart() {
+        leaveManualZoom();
         isScaling = true;
         if (playerView.getResizeMode() != AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
             playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
@@ -22520,31 +22559,153 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         return aspectModes;
     }
 
-    /**
-     * Puts the frame mode held in the preferences onto the view — the one the current shape of picture
-     * last had. A forced ratio is applied as a ratio; a free zoom carries its own scale factor; anything
-     * else is a plain resize mode at natural scale.
-     */
-    /**
-     * Hands the frame the viewer has just set to the preferences, to be kept under the current shape
-     * of picture. Read off the view, which is where every one of those gestures actually lands.
-     */
     void rememberFrameMode() {
-        mPrefs.updateFrameMode(playerView.getResizeMode(),
-                playerView.getVideoSurfaceView().getScaleX(), currentAspectRatio);
+        // The manual zoom is written separately, under the media URI. A snapshot of its
+        // surface must never become the default for other videos of this shape or series.
+        if (manualZoom == null) {
+            mPrefs.updateFrameMode(playerView.getResizeMode(),
+                    playerView.getVideoSurfaceView().getScaleX(), currentAspectRatio);
+        }
     }
 
     private void applyStoredFrameMode() {
-        playerView.setResizeMode(mPrefs.resizeMode);
-        currentAspectRatio = mPrefs.aspectRatio;
-        if (mPrefs.aspectRatio > 0) {
-            playerView.applyAspectMode(mPrefs.resizeMode, mPrefs.aspectRatio);
-        } else if (mPrefs.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
-            playerView.setScale(mPrefs.scale);
+        if (manualZoom != null) {
+            currentAspectRatio = 0f;
+            playerView.startManualZoom();
+            applyManualZoomScale();
         } else {
-            playerView.setScale(1.f);
+            playerView.useManualZoomTexture(false);
+            currentAspectRatio = mPrefs.aspectRatio;
+            playerView.applyAspectMode(mPrefs.resizeMode, mPrefs.aspectRatio);
+            if (mPrefs.aspectRatio <= 0f && mPrefs.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+                playerView.setScale(mPrefs.scale);
+            }
         }
         updatebuttonAspectRatioIcon();
+    }
+
+    private boolean isShieldZoomDevice() {
+        return isTvBox && "NVIDIA".equalsIgnoreCase(Build.MANUFACTURER);
+    }
+
+    private void setPlaybackFrameListener(final ExoPlayer owner) {
+        if (!isShieldZoomDevice()) {
+            owner.setVideoFrameMetadataListener(frameTimesListener);
+            return;
+        }
+        final Handler main = new Handler(owner.getApplicationLooper());
+        owner.setVideoFrameMetadataListener(new VideoFrameMetadataListener() {
+            private Format lastFormat;
+            private MediaFormat lastOutputFormat;
+            private int lastGeneration = -1;
+
+            @Override
+            public void onVideoFrameAboutToBeRendered(long presentationTimeUs, long releaseTimeNs,
+                                                       Format format, @Nullable MediaFormat output) {
+                frameTimesListener.onVideoFrameAboutToBeRendered(presentationTimeUs, releaseTimeNs, format, output);
+                final int generation = manualZoomMediaGeneration;
+                if (format == lastFormat && output == lastOutputFormat && generation == lastGeneration) {
+                    return;
+                }
+                lastFormat = format;
+                lastOutputFormat = output;
+                lastGeneration = generation;
+                final String transferKey = MediaFormat.KEY_COLOR_TRANSFER;
+                final int transfer = output != null && output.containsKey(transferKey)
+                        ? output.getInteger(transferKey) : Format.NO_VALUE;
+                main.post(() -> {
+                    if (player == owner && manualZoomMediaGeneration == generation) {
+                        manualZoomDecodedFormat = format;
+                        manualZoomDecodedTransfer = transfer;
+                        if (manualZoom != null) {
+                            applyManualZoomScale();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void applyManualZoomScale() {
+        final float width = inPip ? 1f : manualZoom.scaleX();
+        final float height = inPip ? 1f : manualZoom.scaleY();
+        final Format format = manualZoomVideoFormat != null ? manualZoomVideoFormat : manualZoomDecodedFormat;
+        final int sourceTransfer = format != null && format.colorInfo != null
+                ? format.colorInfo.colorTransfer : Format.NO_VALUE;
+        final int outputTransfer = format != null && format.equals(manualZoomDecodedFormat)
+                ? manualZoomDecodedTransfer : Format.NO_VALUE;
+        // Some containers leave the transfer unspecified even when the decoder reports SDR.
+        // A known HDR transfer on either side keeps the standard video surface.
+        final boolean sdr = (sourceTransfer == C.COLOR_TRANSFER_SDR || sourceTransfer == Format.NO_VALUE)
+                && (outputTransfer == C.COLOR_TRANSFER_SDR || outputTransfer == Format.NO_VALUE)
+                && (sourceTransfer == C.COLOR_TRANSFER_SDR || outputTransfer == C.COLOR_TRANSFER_SDR);
+        final boolean useTexture = width > 1f && isShieldZoomDevice() && sdr
+                && !mPrefs.tunneling && format != null && format.drmInitData == null
+                && format.rotationDegrees == 0 && !MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType);
+        if (width > 1f && "NVIDIA".equalsIgnoreCase(Build.MANUFACTURER)) {
+            android.util.Log.i("SyntexZoom", "width=" + width + " texture=" + useTexture
+                    + " sourceTransfer=" + sourceTransfer + " outputTransfer=" + outputTransfer
+                    + " tv=" + isTvBox + " tunneling=" + mPrefs.tunneling
+                    + (format == null ? " no format" : " mime=" + format.sampleMimeType
+                            + " rotation=" + format.rotationDegrees + " drm=" + (format.drmInitData != null)));
+        }
+        playerView.useManualZoomTexture(useTexture);
+        playerView.setScale(width, height);
+    }
+
+    // True when switching items requires changing the picture even if the aspect class stayed the same.
+    private boolean loadFileManualZoom(@Nullable MediaItem item) {
+        final Uri uri = item == null || item.localConfiguration == null
+                ? null : item.localConfiguration.uri;
+        if (Objects.equals(manualZoomUri, uri)) {
+            return false;
+        }
+        if (manualZoomDialog != null) {
+            manualZoomDialog.dismiss();
+            manualZoomDialog = null;
+        }
+        final boolean wasManual = manualZoom != null;
+        manualZoomUri = uri;
+        manualZoomMediaGeneration++;
+        clearManualZoomVideoFormat();
+        manualZoom = uri == null ? null : mPrefs.fileManualZoom(uri);
+        return wasManual || manualZoom != null;
+    }
+
+    private void clearManualZoomVideoFormat() {
+        manualZoomVideoFormat = null;
+        manualZoomDecodedFormat = null;
+        manualZoomDecodedTransfer = Format.NO_VALUE;
+    }
+
+    void leaveManualZoom() {
+        if (manualZoom != null) {
+            mPrefs.rememberFileManualZoom(manualZoomUri, null);
+            manualZoom = null;
+            applyStoredFrameMode();
+        }
+    }
+
+    private void showManualZoom() {
+        final Uri uri = manualZoomUri;
+        if (uri == null) {
+            return;
+        }
+        final ManualZoom initial = manualZoom == null ? ManualZoom.FIT : manualZoom;
+        manualZoomDialog = ManualZoomPanel.create(this, ui, initial, zoom -> {
+            if (!uri.equals(manualZoomUri)) {
+                return;
+            }
+            final boolean entering = manualZoom == null;
+            manualZoom = zoom;
+            mPrefs.rememberFileManualZoom(uri, zoom);
+            if (entering) {
+                applyStoredFrameMode();
+            } else {
+                applyManualZoomScale();
+            }
+        });
+        showPickerDialog(manualZoomDialog);
     }
 
     /**
@@ -22559,6 +22720,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     }
 
     private void applyAspectMode(int index) {
+        leaveManualZoom();
         final AspectMode mode = getAspectModes().get(index);
         currentAspectRatio = mode.ratio;
         playerView.applyAspectMode(mode.resizeMode, mode.ratio);
@@ -22595,10 +22757,16 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             items.add(new Dialogs.MenuItem(modes.get(i).label, null, isCurrentAspectMode(modes.get(i)),
                     () -> applyAspectMode(which)));
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && manualZoomUri != null) {
+            items.add(new Dialogs.MenuItem(getString(R.string.video_manual_zoom), null, manualZoom != null,
+                    this::showManualZoom));
+        }
         Dialogs.menu(this, ui, () -> showPickerDialog(Dialogs.openMenu()), getString(R.string.button_crop), items);
     }
 
     private boolean isCurrentAspectMode(AspectMode mode) {
+        if (manualZoom != null)
+            return false;
         if (mode.ratio > 0)
             return Math.abs(mode.ratio - currentAspectRatio) < 0.001f;
         if (currentAspectRatio != 0 || playerView.getResizeMode() != mode.resizeMode)
@@ -22644,7 +22812,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     }
 
     private void updatebuttonAspectRatioIcon() {
-        if (playerView.getResizeMode() == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+        if (manualZoom != null || playerView.getResizeMode() == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
             buttonAspectRatio.setImageResource(R.drawable.ic_fit_screen_24dp);
         } else {
             buttonAspectRatio.setImageResource(R.drawable.ic_aspect_ratio_24dp);

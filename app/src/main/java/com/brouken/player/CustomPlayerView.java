@@ -10,6 +10,8 @@ import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -18,6 +20,7 @@ import android.widget.TextView;
 
 import androidx.core.view.GestureDetectorCompat;
 import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
@@ -63,6 +66,7 @@ public class CustomPlayerView extends PlayerView implements GestureDetector.OnGe
     private final ScaleGestureDetector mScaleDetector;
     private float mScaleFactor = 1.f;
     private float mScaleFactorFit;
+    private TextureView manualZoomTexture;
 
     // Hold-to-speed: a long press during playback jumps to 2x, and dragging sideways without letting go
     // moves along one axis - right for more speed, left down to 1x and then on into rewind. The previous
@@ -600,6 +604,7 @@ public class CustomPlayerView extends PlayerView implements GestureDetector.OnGe
         if (PlayerActivity.locked)
             return false;
 
+        ((PlayerActivity) getContext()).leaveManualZoom();
         mScaleFactor = getVideoSurfaceView().getScaleX();
         if (getResizeMode() != AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
             canScale = false;
@@ -657,8 +662,57 @@ public class CustomPlayerView extends PlayerView implements GestureDetector.OnGe
         setResizeMode(resizeMode);
         final AspectRatioFrameLayout frame = findViewById(R.id.exo_content_frame);
         final float ratio = forcedRatio > 0 ? forcedRatio : naturalVideoAspectRatio();
-        if (frame != null && ratio > 0)
-            frame.setAspectRatio(ratio);
+        setClipChildren(true);
+        if (frame != null) {
+            frame.setClipChildren(true);
+            if (ratio > 0) {
+                frame.setAspectRatio(ratio);
+            }
+        }
+    }
+
+    void startManualZoom() {
+        applyAspectMode(AspectRatioFrameLayout.RESIZE_MODE_FIT, 0f);
+        // A fitted movie can be shorter or narrower than the window. Let its scaled surface
+        // extend into those margins instead of clipping it to the original picture rectangle.
+        setClipChildren(false);
+        final AspectRatioFrameLayout frame = findViewById(R.id.exo_content_frame);
+        if (frame != null) {
+            frame.setClipChildren(false);
+        }
+    }
+
+    void useManualZoomTexture(boolean enabled) {
+        final View video = getVideoSurfaceView();
+        final Player player = getPlayer();
+        if (!(video instanceof SurfaceView) || player == null
+                || enabled == (manualZoomTexture != null)) {
+            return;
+        }
+        final SurfaceView surface = (SurfaceView) video;
+        if (enabled) {
+            final ViewGroup frame = (ViewGroup) surface.getParent();
+            surface.setScaleX(1f);
+            surface.setScaleY(1f);
+            manualZoomTexture = new TextureView(getContext());
+            // Keep the original surface attached so we can return to it without recreating it.
+            frame.addView(manualZoomTexture, frame.indexOfChild(surface) + 1,
+                    new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+            player.setVideoTextureView(manualZoomTexture);
+            Utils.log("manual zoom output: TextureView");
+        } else {
+            player.setVideoSurfaceView(surface);
+            removeManualZoomTexture();
+            Utils.log("manual zoom output: SurfaceView");
+        }
+    }
+
+    void removeManualZoomTexture() {
+        if (manualZoomTexture != null) {
+            ((ViewGroup) manualZoomTexture.getParent()).removeView(manualZoomTexture);
+            manualZoomTexture = null;
+        }
     }
 
     private float naturalVideoAspectRatio() {
@@ -811,15 +865,18 @@ public class CustomPlayerView extends PlayerView implements GestureDetector.OnGe
     }
 
     public void setScale(final float scale) {
+        setScale(scale, scale);
+    }
+
+    void setScale(final float scaleX, final float scaleY) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            final View videoSurfaceView = getVideoSurfaceView();
+            final View videoSurfaceView = manualZoomTexture != null ? manualZoomTexture : getVideoSurfaceView();
             try {
-                videoSurfaceView.setScaleX(scale);
-                videoSurfaceView.setScaleY(scale);
+                videoSurfaceView.setScaleX(scaleX);
+                videoSurfaceView.setScaleY(scaleY);
             } catch (IllegalArgumentException e) {
                 e.printStackTrace();
             }
-            //videoSurfaceView.animate().setStartDelay(0).setDuration(0).scaleX(scale).scaleY(scale).start();
         }
     }
 

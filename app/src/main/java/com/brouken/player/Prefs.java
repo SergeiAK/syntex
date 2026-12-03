@@ -1348,12 +1348,12 @@ class Prefs {
     }
 
     int fileAudioOffsetMs(@Nullable final String fileKey) {
-        return fileKey == null ? 0 : audioOffsetMemory().getInt(audioOffsetKey(fileKey), 0);
+        return fileKey == null ? 0 : audioOffsetMemory().getInt(mediaPreferenceKey(fileKey), 0);
     }
 
     void rememberFileAudioOffset(final String fileKey, final int ms) {
         final SharedPreferences.Editor editor = audioOffsetMemory().edit();
-        final String key = audioOffsetKey(fileKey);
+        final String key = mediaPreferenceKey(fileKey);
         if (ms == 0) {
             editor.remove(key);
         } else {
@@ -1366,9 +1366,29 @@ class Prefs {
         return mContext.getSharedPreferences("audio_offset_memory", Context.MODE_PRIVATE);
     }
 
-    private static String audioOffsetKey(final String fileKey) {
+    private static String mediaPreferenceKey(final String fileKey) {
         // Avoid storing another copy of a media URL, which may contain a token.
         return UUID.nameUUIDFromBytes(fileKey.getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    @Nullable
+    ManualZoom fileManualZoom(final Uri uri) {
+        return ManualZoom.decode(manualZoomMemory().getString(mediaPreferenceKey(uri.toString()), null));
+    }
+
+    void rememberFileManualZoom(final Uri uri, @Nullable final ManualZoom zoom) {
+        final SharedPreferences.Editor editor = manualZoomMemory().edit();
+        final String key = mediaPreferenceKey(uri.toString());
+        if (zoom == null) {
+            editor.remove(key);
+        } else {
+            editor.putString(key, zoom.encode());
+        }
+        editor.apply();
+    }
+
+    private SharedPreferences manualZoomMemory() {
+        return mContext.getSharedPreferences("manual_zoom_memory", Context.MODE_PRIVATE);
     }
 
     public void updateBrightness(final int brightness) {
@@ -1847,9 +1867,13 @@ class Prefs {
     }
 
     public void updateMeta(final String audioTrackId, final String subtitleTrackId, final int resizeMode, final float scale, final float aspectRatio, final float speed) {
+        updateFrameMode(resizeMode, scale, aspectRatio);
+        updatePlaybackMeta(audioTrackId, subtitleTrackId, speed);
+    }
+
+    void updatePlaybackMeta(final String audioTrackId, final String subtitleTrackId, final float speed) {
         this.audioTrackId = audioTrackId;
         this.subtitleTrackId = subtitleTrackId;
-        updateFrameMode(resizeMode, scale, aspectRatio);
         this.speed = speed;
         if (persistentMode) {
             final SharedPreferences.Editor sharedPreferencesEditor = mSharedPreferences.edit();

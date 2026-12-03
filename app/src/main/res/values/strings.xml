@@ -5,6 +5,11 @@
     <string name="video_resize_crop">Crop</string>
     <string name="video_resize_frame">Frame ×1.33</string>
     <string name="video_resize_fill">Fill</string>
+    <string name="video_manual_zoom">Manual zoom</string>
+    <string name="video_zoom_uniform">Overall</string>
+    <string name="video_zoom_width">Width</string>
+    <string name="video_zoom_height">Height</string>
+    <string name="video_zoom_value">%1$s: %2$s</string>
     <string name="video_orientation_video">Video orientation</string>
     <string name="video_orientation_sensor">Auto-rotate</string>
     <string name="video_orientation_system">Device orientation</string>
