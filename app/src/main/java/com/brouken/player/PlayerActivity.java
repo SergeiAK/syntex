@@ -3246,7 +3246,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                         steppedHiddenAtMs = 0;
                     } else if (!locked && !pickerDialogOpen) {
                         Utils.log("controls: down, raised by the step to the next item");
-                        playerView.post(playerView::hideController);
+                        playerView.post(hideControllerAfterStep);
                     }
                 }
                 // Not under the resume question. askResume hides the controls, but on ⏭ in the panel
@@ -5214,6 +5214,16 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            // TV sends hidden-controller keys straight to onKeyDown(), bypassing onUserInteraction().
+            // Only a new press takes over; the key-up from the episode switch must not raise the panel.
+            lastInputAtMs = SystemClock.uptimeMillis();
+            steppedHiddenAtMs = 0;
+            if (playerView != null) {
+                playerView.removeCallbacks(hideControllerAfterStep);
+            }
+        }
+
         // Before anything else, including the locked early-return below: a dimmed screen that a locked
         // player cannot wake is a screen with no way back. The first press only brings the picture back
         // and is swallowed, the way waking a screen anywhere else does not also press what was under it.
@@ -14286,6 +14296,11 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
      * a key was pressed since, which makes them the viewer's.
      */
     private long steppedHiddenAtMs;
+    private final Runnable hideControllerAfterStep = () -> {
+        if (!locked && !pickerDialogOpen) {
+            playerView.hideController();
+        }
+    };
     /** The step was the card's Watch (pressed or counted down): see watchNextEpisode. */
     private boolean steppedFromCard;
 
@@ -18193,6 +18208,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         @Override
         public void onMediaItemTransition(MediaItem mediaItem, int reason) {
             restoreFileAudioOffset(mediaItem);
+            playerView.removeCallbacks(hideControllerAfterStep);
             steppedHiddenAtMs = controllerVisibleFully && !steppedFromCard ? 0 : SystemClock.uptimeMillis();
             Utils.log("controls: step to item " + player.getCurrentMediaItemIndex() + ", panel "
                     + (controllerVisibleFully ? "up" : "down") + (steppedFromCard ? ", from the card" : ""));
@@ -18433,8 +18449,13 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 onNextEpisodeEnd();
                 // Media3 raises the panel for any paused player, this pause too: under the card it went
                 // unseen, and the step that followed carried it into the next episode (user, 14.11.2026).
-                if (nextEpisodeCard != null && nextEpisodeCard.isShowing()) {
-                    playerView.post(playerView::hideController);
+                final NextEpisodeCard card = nextEpisodeCard;
+                if (card != null && card.isShowing()) {
+                    playerView.post(() -> {
+                        if (nextEpisodeCard == card && card.isShowing()) {
+                            playerView.hideController();
+                        }
+                    });
                 }
             }
             // Whatever was posted would now run against a paused player, which is the one thing to avoid.
@@ -18468,7 +18489,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 if (!asked && !stale && controllerVisibleFully && !locked && !pickerDialogOpen) {
                     Utils.log("controls: down after the step to the next item");
                     // Posted: the timeout set further down re-shows a panel that is still fully up.
-                    playerView.post(playerView::hideController);
+                    playerView.post(hideControllerAfterStep);
                 }
             }
             // Subtitles are painted off the media position, which only moves while this is true.

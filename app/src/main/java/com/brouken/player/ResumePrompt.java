@@ -107,7 +107,7 @@ final class ResumePrompt {
         clockLp.setMarginEnd(Math.max(ui.dp(24), ui.overscanH() + ui.dp(18)));
         root.addView(clock, clockLp);
 
-        final int side = Math.max(ui.dp(24), ui.overscanH());
+        final int side = sideInset(ui);
         final int blockW = Math.min(ui.dp(520), screenW - 2 * side);
         final LinearLayout block = new LinearLayout(ctx);
         block.setOrientation(LinearLayout.VERTICAL);
@@ -133,8 +133,8 @@ final class ResumePrompt {
         block.addView(name);
 
         if (durationMs > 0) {
-            final Line line = new Line(ctx, ink, 0x59FFFFFF,
-                    Math.min(1f, Math.max(0f, positionMs / (float) durationMs)), ui.dp(4));
+            final ProgressLine line = new ProgressLine(ctx, ink, ui.dp(4), false);
+            line.setShare(Math.min(1f, Math.max(0f, positionMs / (float) durationMs)));
             final LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(4));
             lineLp.topMargin = ui.dp(28);
@@ -190,7 +190,7 @@ final class ResumePrompt {
         final FrameLayout.LayoutParams blockLp = new FrameLayout.LayoutParams(blockW,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
         blockLp.setMarginStart(side);
-        final int bottom = Math.max(ui.dp(40), ui.overscanV() + ui.dp(24));
+        final int bottom = bottomInset(ui);
         blockLp.bottomMargin = bottom;
         root.addView(block, blockLp);
         // A phone's navigation bar is under the window now (edge to edge, below); the block stands clear
@@ -233,8 +233,16 @@ final class ResumePrompt {
         return dialog;
     }
 
+    static int sideInset(final UiMetrics ui) {
+        return Math.max(ui.dp(24), ui.overscanH());
+    }
+
+    static int bottomInset(final UiMetrics ui) {
+        return Math.max(ui.dp(40), ui.overscanV() + ui.dp(24));
+    }
+
     /** An answer pill at the panels' size, wrapping its label rather than sharing the row. */
-    private static MaterialButton answer(final Context ctx, final UiMetrics ui, final CharSequence label,
+    static MaterialButton answer(final Context ctx, final UiMetrics ui, final CharSequence label,
                                          final boolean filled, final Runnable onClick) {
         final MaterialButton button = Dialogs.answer(ctx, ui, label, filled, onClick);
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, ui.textPanelRow());
@@ -287,21 +295,26 @@ final class ResumePrompt {
         return s.substring(from, to);
     }
 
-    /** How far in: a played share over the rest of the track, both rounded, no thumb — it is not a control. */
-    private static final class Line extends View {
+    /** A rounded progress track without a thumb. */
+    static final class ProgressLine extends View {
         private final Paint played = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rest = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final float share;
+        private final boolean fromRight;
+        private float share;
         private final float radius;
         private final RectF box = new RectF();
 
-        Line(final Context ctx, final int playedColor, final int restColor, final float share,
-             final int thickness) {
+        ProgressLine(final Context ctx, final int playedColor, final int thickness, final boolean fromRight) {
             super(ctx);
             played.setColor(playedColor);
-            rest.setColor(restColor);
-            this.share = share;
+            rest.setColor(0x59FFFFFF);
+            this.fromRight = fromRight;
             this.radius = thickness / 2f;
+        }
+
+        void setShare(final float share) {
+            this.share = share;
+            invalidate();
         }
 
         @Override
@@ -311,8 +324,8 @@ final class ResumePrompt {
             box.set(0, 0, w, h);
             canvas.drawRoundRect(box, radius, radius, rest);
             if (share > 0) {
-                final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
-                box.set(rtl ? w - w * share : 0, 0, rtl ? w : w * share, h);
+                final boolean alignRight = fromRight || getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+                box.set(alignRight ? w - w * share : 0, 0, alignRight ? w : w * share, h);
                 canvas.drawRoundRect(box, radius, radius, played);
             }
         }
