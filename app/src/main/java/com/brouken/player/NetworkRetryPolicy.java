@@ -53,7 +53,7 @@ final class NetworkRetryPolicy extends DefaultLoadErrorHandlingPolicy {
 
     @Override
     public long getRetryDelayMsFor(@NonNull final LoadErrorInfo info) {
-        if (NetworkFiles.needsPassword(info.exception)) {
+        if (NetworkFiles.needsPassword(info.exception) || HtmlMediaResponse.caused(info.exception)) {
             return C.TIME_UNSET;
         }
         final HttpDataSource.InvalidResponseCodeException busy = busy(info.exception);

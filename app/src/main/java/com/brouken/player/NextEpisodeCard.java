@@ -74,15 +74,18 @@ final class NextEpisodeCard {
     };
 
     /**
-     * @param name         what comes next: "Season 1 · Episode 3 · The name", or its title
+     * @param details      the series, episode number and date, when known
+     * @param name         the episode title or the name of the file
      * @param countdownSec seconds before it moves on by itself; 0 waits for a press
      */
-    static NextEpisodeCard show(final Activity activity, final UiMetrics ui, @Nullable final CharSequence name,
+    static NextEpisodeCard show(final Activity activity, final UiMetrics ui,
+                                @Nullable final CharSequence details, @Nullable final CharSequence name,
                                 final int countdownSec, final Listener listener) {
-        return new NextEpisodeCard(activity, ui, name, countdownSec, listener);
+        return new NextEpisodeCard(activity, ui, details, name, countdownSec, listener);
     }
 
-    private NextEpisodeCard(final Activity activity, final UiMetrics ui, @Nullable final CharSequence name,
+    private NextEpisodeCard(final Activity activity, final UiMetrics ui,
+                            @Nullable final CharSequence details, @Nullable final CharSequence name,
                             final int countdownSec, final Listener listener) {
         this.listener = listener;
         this.countdownSec = countdownSec;
@@ -115,7 +118,21 @@ final class NextEpisodeCard {
         over.setGravity(Gravity.RIGHT);
         card.addView(over);
 
-        if (name != null && name.length() > 0) {
+        if (!TextUtils.isEmpty(details)) {
+            final TextView subtitle = new TextView(ctx);
+            subtitle.setText(details);
+            subtitle.setTextColor(quiet);
+            subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, ui.textPanelRow());
+            subtitle.setSingleLine(true);
+            subtitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            subtitle.setGravity(Gravity.RIGHT);
+            final LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            subtitleLp.topMargin = ui.dp(4);
+            card.addView(subtitle, subtitleLp);
+        }
+
+        if (!TextUtils.isEmpty(name)) {
             final TextView title = new TextView(ctx);
             title.setText(name);
             title.setTextColor(ink);
@@ -166,7 +183,7 @@ final class NextEpisodeCard {
         final int side = ResumePrompt.sideInset(ui);
         final int bottom = ResumePrompt.bottomInset(ui);
         final FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
-                Math.min(ui.dp(360), screenW - 2 * side), ViewGroup.LayoutParams.WRAP_CONTENT,
+                ResumePrompt.contentWidth(ui, screenW), ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.RIGHT);
         cardLp.rightMargin = side;
         cardLp.bottomMargin = bottom;

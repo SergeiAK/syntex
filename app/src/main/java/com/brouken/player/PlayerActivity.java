@@ -543,6 +543,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             .followRedirects(true)
             .followSslRedirects(true)
             .build();
+    private static final okhttp3.OkHttpClient PLAYBACK_HTTP_CLIENT = MEDIA_HTTP_CLIENT.newBuilder()
+            .addInterceptor(new HtmlMediaResponse())
+            .build();
     private final AnalyticsListener playbackInfoListener = new AnalyticsListener() {
         @Override
         public void onVideoDecoderInitialized(AnalyticsListener.EventTime eventTime, String decoderName,
@@ -4202,10 +4205,20 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             if (item.thumbnail != null) {
                 metadata.setArtworkUri(Uri.parse(item.thumbnail));
             }
-            metadata.setExtras(headerExtras(Utils.unescapeHtml(request.seriesTitle(i)), request.logo(i),
-                    episodeLine(item.season, item.episode,
-                            Utils.unescapeHtml(PlaylistRequest.episodeName(item.episodeTitle, item.episode)),
-                            PlaylistRequest.airDateText(item.airDate, interfaceLocale()))));
+            final String series = Utils.unescapeHtml(request.seriesTitle(i));
+            final String episodeName = Utils.unescapeHtml(PlaylistRequest.episodeName(item.episodeTitle, item.episode));
+            final String airDate = PlaylistRequest.airDateText(item.airDate, interfaceLocale());
+            final Bundle itemExtras = headerExtras(series, request.logo(i),
+                    episodeLine(item.season, item.episode, episodeName, airDate));
+            if (itemExtras != null) {
+                final boolean hasEpisode = item.episode != null && item.episode > 0;
+                final String cardName = TextUtils.isEmpty(episodeName) && hasEpisode
+                        ? getString(R.string.header_episode, item.episode) : episodeName;
+                itemExtras.putString(NEXT_EPISODE_NAME, cardName);
+                itemExtras.putString(NEXT_EPISODE_DETAILS, nextEpisodeDetails(
+                        TextUtils.isEmpty(cardName) ? null : series, item.season, item.episode, airDate));
+            }
+            metadata.setExtras(itemExtras);
             final MediaItem.Builder builder = new MediaItem.Builder()
                     .setUri(Uri.parse(item.uri))
                     .setMediaMetadata(metadata.build());
@@ -7381,6 +7394,8 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     private static final String HEADER_SERIES = "syntex.header.series";
     private static final String HEADER_LOGO = "syntex.header.logo";
     private static final String HEADER_EPISODE = "syntex.header.episode";
+    private static final String NEXT_EPISODE_NAME = "syntex.next.episode_name";
+    private static final String NEXT_EPISODE_DETAILS = "syntex.next.episode_details";
 
     @Nullable
     private static Bundle headerExtras(@Nullable final String series, @Nullable final String logo,
@@ -7414,6 +7429,28 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         }
         // Last, after the name: "Серия 3 · Название · 3 авг. 2015 г." (user, 11.11.2026). A sender that
         // still writes the date into the name is not second-guessed: it stops once it sends the field.
+        if (airDate != null) {
+            parts.add(airDate);
+        }
+        return parts.isEmpty() ? null : TextUtils.join(" · ", parts);
+    }
+
+    @Nullable
+    private String nextEpisodeDetails(@Nullable final String series, @Nullable final Integer season,
+                                      @Nullable final Integer episode, @Nullable final String airDate) {
+        final boolean hasSeason = season != null && season > 0;
+        final boolean hasEpisode = episode != null && episode > 0;
+        final ArrayList<String> parts = new ArrayList<>();
+        if (!TextUtils.isEmpty(series)) {
+            parts.add(series);
+        }
+        if (hasSeason && hasEpisode) {
+            parts.add(ResumePrompt.episodeCode(season, episode));
+        } else if (hasSeason) {
+            parts.add(getString(R.string.header_season, season));
+        } else if (hasEpisode) {
+            parts.add(getString(R.string.header_episode, episode));
+        }
         if (airDate != null) {
             parts.add(airDate);
         }
@@ -14374,7 +14411,26 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         Utils.log("next episode card: item " + index + " at " + player.getCurrentPosition()
                 + " of " + player.getDuration() + ", when " + mPrefs.nextEpisodeWhen
                 + ", countdown " + countdown + " s, last input " + sinceInput / 1000 + " s ago");
-        nextEpisodeCard = NextEpisodeCard.show(this, ui, nextEpisodeName(index + 1), countdown,
+        final MediaItem next = player.getMediaItemAt(player.getNextMediaItemIndex());
+        final MediaMetadata metadata = next.mediaMetadata;
+        CharSequence details = headerExtra(metadata, NEXT_EPISODE_DETAILS);
+        CharSequence name = headerExtra(metadata, NEXT_EPISODE_NAME);
+        if (TextUtils.isEmpty(name)) {
+            CharSequence title = !TextUtils.isEmpty(metadata.displayTitle) ? metadata.displayTitle : metadata.title;
+            if (TextUtils.isEmpty(title) && next.localConfiguration != null) {
+                final Uri uri = next.localConfiguration.uri;
+                if (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())) {
+                    title = Utils.getFileName(this, uri);
+                }
+            }
+            final CharSequence[] names = ResumePrompt.split(
+                    HeaderTitle.clean(title == null ? null : title.toString(), !apiAccess));
+            if (TextUtils.isEmpty(details)) {
+                details = names[0];
+            }
+            name = names[1];
+        }
+        nextEpisodeCard = NextEpisodeCard.show(this, ui, details, name, countdown,
                 new NextEpisodeCard.Listener() {
                     @Override
                     public void onWatch() {
@@ -14386,20 +14442,6 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                         declineNextEpisode();
                     }
                 });
-    }
-
-    /** What the card names: the header's episode line for that item, else its title. */
-    @Nullable
-    private CharSequence nextEpisodeName(final int index) {
-        if (player == null || index < 0 || index >= player.getMediaItemCount()) {
-            return null;
-        }
-        final MediaMetadata metadata = player.getMediaItemAt(index).mediaMetadata;
-        final String episode = headerExtra(metadata, HEADER_EPISODE);
-        if (episode != null && !episode.isEmpty()) {
-            return episode;
-        }
-        return metadata.displayTitle != null ? metadata.displayTitle : metadata.title;
     }
 
     private void watchNextEpisode() {
@@ -16524,7 +16566,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             // gives the load: past that, the watchdog stops the player with a message that says what to
             // do, instead of a retry storm ending in a broken-stream error.
             final OkHttpDataSource.Factory httpDataSourceFactory =
-                    new OkHttpDataSource.Factory(MEDIA_HTTP_CLIENT);
+                    new OkHttpDataSource.Factory(PLAYBACK_HTTP_CLIENT);
             if (userAgent != null) {
                 httpDataSourceFactory.setUserAgent(userAgent);
             }
@@ -18756,6 +18798,19 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                     + " " + codecDetails(error));
             updateLoading(false);
             cancelLoadWatchdog();
+            if (HtmlMediaResponse.caused(error)) {
+                final String message = getString(R.string.error_stream_html);
+                final String details = errorReport(error);
+                if (player != null && player.getMediaItemCount() > 1) {
+                    heldAfterError = mPrefs.mediaUri;
+                    notePlaylistFailure(message);
+                    setEpisodeNavLoading(false);
+                    showSnack(message, details);
+                } else {
+                    stopWithMessage(message, details);
+                }
+                return;
+            }
             // The Lampac stream resolver returned its handshake ({"rch":…}) instead of media: it
             // resolves the real stream by running client-side code over a WebSocket, which this player
             // does not implement, so the link can never be obtained here. Show a friendly message and

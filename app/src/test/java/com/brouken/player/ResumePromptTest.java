@@ -30,6 +30,12 @@ public class ResumePromptTest {
     }
 
     @Test
+    public void nextEpisodeFromAFileUsesTheSameTitleAndEpisodeCode() {
+        assertSplit("Мост · S02E03", "По ту сторону",
+                HeaderTitle.clean("Мост - s2e3 - По ту сторону [1080p].mkv", true));
+    }
+
+    @Test
     public void aMarkerWithNothingAfterItLeavesTheShowAsTheTitle() {
         assertSplit("S01E01", "Sherlock", "Sherlock.S01E01");
         assertSplit(null, "S01E01", "S01E01");

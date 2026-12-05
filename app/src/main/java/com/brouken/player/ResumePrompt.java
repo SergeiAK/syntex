@@ -108,7 +108,7 @@ final class ResumePrompt {
         root.addView(clock, clockLp);
 
         final int side = sideInset(ui);
-        final int blockW = Math.min(ui.dp(520), screenW - 2 * side);
+        final int blockW = contentWidth(ui, screenW);
         final LinearLayout block = new LinearLayout(ctx);
         block.setOrientation(LinearLayout.VERTICAL);
 
@@ -233,6 +233,10 @@ final class ResumePrompt {
         return dialog;
     }
 
+    static int contentWidth(final UiMetrics ui, final int screenWidth) {
+        return Math.min(ui.dp(520), screenWidth - 2 * sideInset(ui));
+    }
+
     static int sideInset(final UiMetrics ui) {
         return Math.max(ui.dp(24), ui.overscanH());
     }
@@ -269,8 +273,7 @@ final class ResumePrompt {
         }
         final String marker;
         try {
-            marker = String.format(Locale.ROOT, "S%02dE%02d",
-                    Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)));
+            marker = episodeCode(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)));
         } catch (NumberFormatException e) {
             return new CharSequence[] {null, text};
         }
@@ -281,6 +284,10 @@ final class ResumePrompt {
                     : new CharSequence[] {marker, show};
         }
         return new CharSequence[] {show.isEmpty() ? marker : show + " · " + marker, episode};
+    }
+
+    static String episodeCode(final int season, final int episode) {
+        return String.format(Locale.ROOT, "S%02dE%02d", season, episode);
     }
 
     private static String trim(final String s) {
