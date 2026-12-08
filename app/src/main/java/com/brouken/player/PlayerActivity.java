@@ -173,6 +173,7 @@ import androidx.media3.exoplayer.upstream.Loader;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.exoplayer.text.TextOutput;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.video.MediaCodecVideoDecoderException;
@@ -725,6 +726,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     // judging by the position alone would call that a mid-stream stall. C.TIME_UNSET until known.
     private long playerStartPositionMs = C.TIME_UNSET;
     private final Timeline.Period stallPeriod = new Timeline.Period();
+    @Nullable private VideoColorReport videoColorReport;
     // Re-prepares spent on a live channel that stopped advancing (see recoverLiveStall).
     private int liveStallRecoveries;
     private long lastLiveStallMs;
@@ -15997,6 +15999,8 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         Utils.log("init: network=" + isNetworkUri + " keepPaused=" + keepPaused
                 + " forceHevc=" + forceHevcForDolbyVision + " retries source=" + sourceRetries
                 + " decoder=" + decoderRetries + " freeze=" + videoFreezeRecoveries);
+        final VideoColorReport colorReport = new VideoColorReport();
+        videoColorReport = colorReport;
         liveStallRecoveries = 0;
         frameOutputSeen = -1;
         playerStartPositionMs = C.TIME_UNSET;
@@ -16385,7 +16389,29 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                                             ? " (rate, priority and frame-rate removed)"
                                             : " (best-effort priority only)"));
                         }
+                        final MediaPeriodId period = getMediaPeriodId();
+                        if (period != null) {
+                            colorReport.onConfigured(period.periodUid, format.colorInfo,
+                                    VideoColorReport.describeCodec(configuration.mediaFormat));
+                        }
                         return configuration;
+                    }
+
+                    @Override
+                    protected void onOutputFormatChanged(Format format, @Nullable MediaFormat output) {
+                        final MediaPeriodId period = getMediaPeriodId();
+                        // When reading ahead, the decoder can still be draining the previous stream.
+                        if (period != null && getOutputStreamOffsetUs() == getStreamOffsetUs()) {
+                            colorReport.onOutput(period.periodUid, format.colorInfo,
+                                    VideoColorReport.describeCodec(output));
+                        }
+                        super.onOutputFormatChanged(format, output);
+                    }
+
+                    @Override
+                    protected void onCodecReleased(String name) {
+                        colorReport.onReleased();
+                        super.onCodecReleased(name);
                     }
                 });
             }
@@ -21184,7 +21210,13 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                     break;
             }
         }
-        sb.append("\nVideo: ").append(Format.toLogString(player.getVideoFormat()));
+        final Format videoFormat = player.getVideoFormat();
+        sb.append("\nVideo: ").append(Format.toLogString(videoFormat));
+        if (videoColorReport != null) {
+            final Timeline timeline = player.getCurrentTimeline();
+            final Object periodUid = timeline.isEmpty() ? null : timeline.getUidOfPeriod(player.getCurrentPeriodIndex());
+            videoColorReport.appendTo(sb, periodUid, videoFormat);
+        }
         if (droppedVideoCodec() != null) {
             sb.append("\nVideo dropped by the extractor: ").append(droppedVideoCodec());
         }
@@ -21195,8 +21227,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             sb.append("\nDecoders: ").append(videoDecoderName != null ? videoDecoderName : "none")
                     .append(" / ").append(audioDecoderName != null ? audioDecoderName : "none");
         }
-        appendVideoDecoderLimits(sb,
-                player.getVideoFormat() != null ? player.getVideoFormat() : selectedVideo);
+        appendVideoDecoderLimits(sb, videoFormat != null ? videoFormat : selectedVideo);
         sb.append("\nAudio out: ").append(audioOutputCapabilities());
         sb.append("\nSubtitle: ").append(subtitle != null ? Format.toLogString(subtitle) : "none");
         sb.append("\nTracks: ").append(video).append(" video, ").append(audio).append(" audio, ")
