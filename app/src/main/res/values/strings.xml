@@ -843,6 +843,8 @@
     <string name="pref_sync_hub_category">Discovery-hub</string>
     <string name="pref_sync_hub">Hub address</string>
     <string name="pref_sync_hub_summary">Not set. For example http://192.168.1.40:8790 — the hub keeps a copy for every device</string>
+    <string name="pref_sync_hub_token">Hub sync token</string>
+    <string name="pref_sync_hub_token_summary">Not set. Sent as a Bearer token when Discovery-hub requires one for /sync/*</string>
     <string name="pref_sync_folder_status_unreadable">Unreadable: %1$d.</string>
     <string name="pref_sync_part_failed">%1$s: failed: %2$s</string>
     <string name="stats_l_source">Source</string>

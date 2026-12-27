@@ -1275,7 +1275,6 @@ public class Utils {
         if (BuildConfig.DEBUG) {
             Log.d("JustPlayer", text);
         }
-        io.sentry.Sentry.addBreadcrumb(text);
         synchronized (LOG) {
             if (text.equals(lastLogged)) {
                 lastLoggedRepeats++;

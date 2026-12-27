@@ -818,6 +818,8 @@
     <string name="pref_sync_hub_category">Discovery-hub</string>
     <string name="pref_sync_hub">Адрес hub</string>
     <string name="pref_sync_hub_summary">Не задан. Например, http://192.168.1.40:8790 — hub хранит копию каждого устройства</string>
+    <string name="pref_sync_hub_token">Токен синхронизации hub</string>
+    <string name="pref_sync_hub_token_summary">Не задан. Отправляется в заголовке Bearer, если Discovery-hub требует токен для /sync/*</string>
     <string name="pref_sync_folder_status_unreadable">Не прочитано: %1$d.</string>
     <string name="pref_sync_part_failed">%1$s: ошибка: %2$s</string>
     <string name="stats_l_source">Источник</string>

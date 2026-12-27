@@ -994,6 +994,14 @@
                     app:title="@string/pref_sync_hub"
                     app:dialogTitle="@string/pref_sync_hub" />
 
+                <EditTextPreference
+                    app:dialogLayout="@layout/preference_dialog_text_field"
+                    app:key="syncHubToken"
+                    app:icon="@drawable/ic_cloud_24dp"
+                    app:title="@string/pref_sync_hub_token"
+                    app:dialogTitle="@string/pref_sync_hub_token"
+                    app:dialogMessage="@string/pref_sync_hub_token_summary" />
+
                 <!-- One run for both places, and one line saying how each went. -->
                 <Preference
                     app:key="syncFolderNow"
@@ -1173,13 +1181,6 @@
                     app:summaryOn="@string/pref_mask_reports_on"
                     app:summaryOff="@string/pref_mask_reports_off"
                     app:title="@string/pref_mask_reports" />
-
-                <SwitchPreferenceCompat
-                    app:key="crashReporting"
-                    app:defaultValue="false"
-                    app:summaryOn="@string/pref_crash_reporting_on"
-                    app:summaryOff="@string/pref_crash_reporting_off"
-                    app:title="@string/pref_crash_reporting" />
 
             </PreferenceCategory>
 

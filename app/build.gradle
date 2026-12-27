@@ -23,18 +23,15 @@ if (versionMatcher.find()) {
     tagVersionCode = versionMatcher.group(1).toInteger() * 1000000 + versionMatcher.group(2).toInteger() * 1000 + versionMatcher.group(3).toInteger()
 }
 
-// local.properties is not exposed as Gradle project properties (AGP only reads sdk.dir from it),
-// so load it explicitly to allow keeping the Sentry DSN out of version control.
+// local.properties is not exposed as Gradle project properties (AGP only reads sdk.dir from it).
 def localProps = new Properties()
 def localPropsFile = rootProject.file('local.properties')
 if (localPropsFile.exists()) {
     localPropsFile.withInputStream { localProps.load(it) }
 }
-// The command line wins over local.properties, so a one-off build can be pointed at another project
-// without editing the file.
-def sentryDsn = project.findProperty('SENTRY_DSN') ?: localProps.getProperty('SENTRY_DSN') ?: System.getenv('SENTRY_DSN') ?: ''
-// Release signing, looked up the same way. The keystore lives outside the repository; without
-// RELEASE_STORE_FILE the release build stays unsigned, as it was before, so CI and forks build as-is.
+// Release signing, looked up from project properties, local.properties, or env vars. The keystore
+// lives outside the repository; without RELEASE_STORE_FILE the release build stays unsigned, as it
+// was before, so CI and forks build as-is.
 def releaseSigning = { String key -> project.findProperty(key) ?: localProps.getProperty(key) ?: System.getenv(key) }
 def releaseStoreFile = releaseSigning('RELEASE_STORE_FILE')
 
@@ -50,13 +47,6 @@ android {
         targetSdkVersion 36
         versionCode tagVersionCode
         versionName tagVersionName
-        // Sentry DSN is a public client key (shipped in every APK). Supply it via a SENTRY_DSN entry
-        // in local.properties/gradle.properties, -PSENTRY_DSN=, or the SENTRY_DSN env var (see above).
-        // When empty, Sentry initialization is skipped (no-op) and the build still works.
-        buildConfigField "String", "SENTRY_DSN", "\"${sentryDsn}\""
-        // Crash reporting is off and its setting is hidden. The reporting code stays in place —
-        // flipping this back to true restores both Sentry and the privacy category in settings.
-        buildConfigField "boolean", "ENABLE_CRASH_REPORTING", "false"
         if (abiFilter) {
             def abiCodeMap = ["x86": 1, "x86_64": 2, "armeabi-v7a": 3, "arm64-v8a": 4]
             versionCode = versionCode * 10 + abiCodeMap[abiFilter]
@@ -65,9 +55,9 @@ android {
             }
         }
     }
-    // The interface is kept whole in English and Russian only. The other values-* folders stay in the tree
-    // for a later translation effort, but are not shipped: a language with 50 of 600 strings is English
-    // with a few words swapped. A language comes back by being named here and in locales_config.xml.
+    // The interface is kept whole in English and Russian only. The other values-* folders have been
+    // removed from the tree so incomplete translations are not kept or shipped. A language comes back
+    // by restoring its values-* resources and naming it here and in locales_config.xml.
     androidResources {
         localeFilters += ["en", "ru"]
     }
@@ -94,8 +84,9 @@ android {
             if (releaseStoreFile) {
                 signingConfig signingConfigs.release
             }
-            minifyEnabled false
-            //proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             // The two Intel ABIs are 23 of the 54 MB this APK used to weigh, and nothing that plays video
             // runs on them: every phone, tablet and TV box is ARM, and the x86 Chromebooks that exist
             // translate ARM anyway. Release only, so a debug build still installs on the x86_64 emulator
@@ -250,9 +241,13 @@ dependencies {
     // transitive dependencies, and the alternative — handing the invite to a web service that draws it —
     // would send the room's own password to a stranger.
     implementation 'com.google.zxing:core:3.5.4'
-    def sentry_version = '8.16.0'
-    implementation "io.sentry:sentry-android:$sentry_version"
-    implementation project(path: ':doubletapplayerview')
+    // material:1.14.0 references kotlin-bom:1.8.22; keep Kotlin stdlib on the version previously
+    // aligned by sentry-android (and present in the offline cache).
+    constraints {
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.10'
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.10'
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.2.10'
+    }
     implementation fileTree(dir: "libs", include: ["lib-*.aar"])
 }
 // AviAudioReframerTest reads its sample files from here: ./gradlew testLatestUniversalDebugUnitTest -PaviTestDir=...

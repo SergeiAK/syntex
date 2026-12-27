@@ -452,10 +452,8 @@ public class ErrorActivity extends AppCompatActivity {
         // Same SharedPreferences read App.initSentry() uses — cheaper than building a Prefs, which
         // would also load unrelated playback state.
         final android.content.SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
-        sb.append("Prefs:")
-                .append(BuildConfig.ENABLE_CRASH_REPORTING && prefs.getBoolean("crashReporting", false)
-                        ? " crash reporting on" : " crash reporting off")
-                .append(prefs.getBoolean(Prefs.PREF_KEY_MASK_REPORTS, true) ? "" : ", masking off")
+        sb.append("Prefs: masking ")
+                .append(prefs.getBoolean(Prefs.PREF_KEY_MASK_REPORTS, true) ? "on" : "off")
                 .append('\n');
     }
 

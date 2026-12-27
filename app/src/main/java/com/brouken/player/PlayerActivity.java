@@ -441,8 +441,6 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     // null when it is not. Kept only so the dump can say which mode the stream actually got.
     @Nullable
     private Dv7Converter dv7Converter;
-    // Per process, not per player: a device that keeps needing the fallback must not re-report it.
-    private static boolean dolbyVisionFallbackReported;
     // Starting the screen over is the last thing left when the decoder will not be re-created (see
     // recoverByRestartingTheScreen). Static because the instance is exactly what that throws away: the
     // budget and the pending resume have to reach the activity that comes next.
@@ -17627,14 +17625,6 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     private void reportVideoFreeze(final String recoveredAs) {
         Utils.log("video freeze: " + recoveredAs + " (" + videoFreezeRecoveries + "/"
                 + MAX_VIDEO_FREEZE_RECOVERIES + ")");
-        io.sentry.Sentry.captureMessage("Video frozen while audio plays", scope -> {
-            scope.setFingerprint(Arrays.asList("video-freeze", recoveredAs));
-            scope.setTag("player.freeze_recovery", recoveredAs);
-            scope.setTag("player.freeze_after_reselect", String.valueOf(audioReselectAtMs != 0
-                    && SystemClock.elapsedRealtime() - audioReselectAtMs < 10_000L));
-            scope.setLevel(io.sentry.SentryLevel.INFO);
-            enrichPlaybackScope(null, scope);
-        });
     }
 
     private void reportVideoLoadTimeout() {
@@ -19097,9 +19087,6 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 });
                 return;
             }
-            // Enrich via the per-capture ScopeCallback overload (not withScope) so the tags/extras land
-            // on exactly this event.
-            io.sentry.Sentry.captureException(error, scope -> enrichPlaybackScope(error, scope));
             if (error instanceof ExoPlaybackException) {
                 final ExoPlaybackException exoPlaybackException = (ExoPlaybackException) error;
                 if (exoPlaybackException.type == ExoPlaybackException.TYPE_SOURCE) {
@@ -19269,20 +19256,6 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             return false;
         }
         // Once per process, as information rather than an error: a device silently dropping to HDR10 would
-        // otherwise look like the decoder failure had simply stopped happening. Same reason reportStall
-        // carries recoveredAs. Before the flag is set, so the report says what the player was doing when it
-        // failed rather than what it is about to be rebuilt as. The codecs string comes from the exception
-        // because the player has already dropped its video format by now, so enrichPlaybackScope cannot
-        // see which Dolby Vision profile this was.
-        if (!dolbyVisionFallbackReported) {
-            dolbyVisionFallbackReported = true;
-            io.sentry.Sentry.captureException(error, scope -> {
-                scope.setFingerprint(Collections.singletonList("dv-hevc-fallback"));
-                scope.setLevel(io.sentry.SentryLevel.INFO);
-                enrichPlaybackScope(error, scope);
-                scope.setTag("media.video_codecs", String.valueOf(failingFormat.codecs));
-            });
-        }
         Utils.log("rebuild: Dolby Vision " + failingFormat.codecs + " as HEVC");
         forceHevcForDolbyVision = true;
         pendingStuckRecovery = true;
@@ -20375,11 +20348,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
      * file hundreds, and the client-side rate limit that answers those drops the one event that matters.
      */
     private void reportOutcome(final String outcome, @Nullable final PlaybackException error) {
-        io.sentry.Sentry.captureMessage("Playback " + outcome, scope -> {
-            scope.setFingerprint(Arrays.asList("outcome", outcome));
-            scope.setLevel(io.sentry.SentryLevel.INFO);
-            enrichPlaybackScope(error, scope);
-        });
+        Utils.log("outcome: " + outcome + (error != null ? " (" + error.getErrorCodeName() + ")" : ""));
     }
 
     // A transient MediaCodec allocation race (common right after boot, or when another app just
@@ -21324,82 +21293,6 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 ? item.localConfiguration.uri : mPrefs.mediaUri;
     }
 
-    /**
-     * Playback context for a report: the values worth grouping and filtering on as tags, and the same
-     * detail the error screen shows as one extra — appendPlayerState is the single source for that text.
-     * The error is null for a report with no exception behind it (see reportVideoFreeze): everything
-     * but the first tag describes the session rather than the failure, which is what those come for.
-     */
-    private void enrichPlaybackScope(final PlaybackException error, final io.sentry.IScope scope) {
-        if (error != null) {
-            scope.setTag("player.error_code", error.getErrorCodeName());
-        }
-        final Uri uri = currentMediaUri();
-        if (Utils.isSupportedNetworkUri(uri)) {
-            scope.setExtra("media_uri", Utils.uriToReportString(uri));
-        }
-        scope.setTag("decoder.priority", String.valueOf(mPrefs.decoderPriority));
-        scope.setTag("player.tunneling", String.valueOf(mPrefs.tunneling));
-        if (ffmpegAvailable != null) {
-            scope.setTag("decoder.ffmpeg", String.valueOf(ffmpegAvailable));
-        }
-        if (player == null) {
-            return;
-        }
-        final Format videoFormat = player.getVideoFormat();
-        final Format audioFormat = player.getAudioFormat();
-        if (videoFormat != null) {
-            scope.setTag("media.video_mime", String.valueOf(videoFormat.sampleMimeType));
-            // Whether the device can decode this mime in hardware at all. Without it a report from a box
-            // that only ever had a software decoder reads the same as one from a device with a good
-            // decoder that still failed — the difference this whole path exists for.
-            scope.setTag("media.video_hw_decoder", String.valueOf(!hasNoHardwareDecoder(videoFormat)));
-        }
-        if (audioFormat != null) {
-            scope.setTag("media.audio_mime", String.valueOf(audioFormat.sampleMimeType));
-        }
-        if (videoDecoderName != null) {
-            scope.setTag("decoder.video_name", videoDecoderName);
-        }
-        // Worth a tag of its own rather than only the text below: whether the track went to a platform
-        // codec or to the bundled ffmpeg one is what separates the audio-side failures from each other.
-        if (audioDecoderName != null) {
-            scope.setTag("decoder.audio_name", audioDecoderName);
-        }
-        scope.setTag("media.is_live", String.valueOf(player.isCurrentMediaItemLive()));
-        if (audioSink != null) {
-            scope.setTag("audio.sink_passthrough", String.valueOf(audioSink.isPassthrough()));
-        }
-        if (error != null) {
-            final android.media.MediaCodec.CodecException codec =
-                    firstCause(error, android.media.MediaCodec.CodecException.class);
-            if (codec != null) {
-                scope.setTag("codec.error_code", "0x" + Integer.toHexString(codec.getErrorCode()));
-                scope.setTag("codec.transient", String.valueOf(codec.isTransient()));
-                scope.setTag("codec.recoverable", String.valueOf(codec.isRecoverable()));
-                scope.setExtra("codec_diagnostic", String.valueOf(codec.getDiagnosticInfo()));
-            }
-            final MediaCodecVideoDecoderException video =
-                    firstCause(error, MediaCodecVideoDecoderException.class);
-            if (video != null) {
-                scope.setTag("video.surface_valid", String.valueOf(video.isSurfaceValid));
-            }
-        }
-        if (audioReselectAtMs != 0) {
-            scope.setTag("player.reselect_ms_ago",
-                    String.valueOf(SystemClock.elapsedRealtime() - audioReselectAtMs));
-        }
-        final StringBuilder state = new StringBuilder();
-        appendPlayerState(state);
-        scope.setExtra("player_state", state.toString());
-        // The same trace as a file: an extra of this size is cut short on the server, an attachment is not.
-        // Sanitised on the way out like every other string — the trace never holds a URI on purpose, but
-        // that is a convention, and this is the check.
-        scope.addAttachment(new io.sentry.Attachment(
-                Utils.stripUrlQuery(Utils.recentLog()).getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                "trace.txt"));
-    }
-
     /** What stalled — device_decoder means the playback clock froze, which is the only decoder verdict. */
     private static String stallClass(final StuckPlayerException stuck) {
         if (stuck == null) {
@@ -21431,19 +21324,8 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         // "Froze at 2 ms" and "froze in the fortieth minute" are different failures with different
         // causes, so they must not share an issue.
         final String when = stalledAtStart() ? "at-start" : "mid-stream";
-        io.sentry.Sentry.captureException(error, scope -> {
-            scope.setFingerprint(Arrays.asList(
-                    recoveredAs != null ? "stuck-recovered" : "stuck", stallClass, when));
-            scope.setTag("player.stall_class", stallClass);
-            scope.setTag("player.stall_when", when);
-            scope.setTag("player.stuck_type",
-                    stuck != null ? String.valueOf(stuck.stuckType) : "unknown");
-            if (recoveredAs != null) {
-                scope.setTag("player.stuck_recovery", recoveredAs);
-                scope.setLevel(io.sentry.SentryLevel.INFO);
-            }
-            enrichPlaybackScope(error, scope);
-        });
+        Utils.log("stall: " + stallClass + " (" + when
+                + (recoveredAs != null ? ", recovered=" + recoveredAs : "") + ")");
     }
 
     /**

@@ -59,11 +59,6 @@
         tools:replace="android:allowBackup"
         tools:targetApi="n">
 
-        <!-- Sentry is initialized manually in App.onCreate(); disable the SDK's manifest auto-init. -->
-        <meta-data
-            android:name="io.sentry.auto-init"
-            android:value="false" />
-
         <!-- What this build reads from a launch's playlist beyond the documented contract, for a launcher
              to ask before it relies on it (the versionCode follows the release tag and cannot tell builds
              apart). segment_type: a skip segment's "type" makes the launcher's segments one voice in the

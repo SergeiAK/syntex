@@ -2,6 +2,7 @@ package com.brouken.player;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -142,5 +143,31 @@ public class SyncDataTest {
                 + "\"y\":{\"at\":1,\"type\":\"bool\",\"value\":true}}}");
         assertFalse(back.settings.containsKey("x"));
         assertTrue(back.settings.containsKey("y"));
+    }
+
+    @Test
+    public void hubTokenStaysOnDevice() {
+        assertTrue(Sync.isDeviceLocal(Sync.PREF_HUB_TOKEN));
+    }
+
+    @Test
+    public void normalizeHubTokenTrimsAndDropsBlank() {
+        assertNull(Sync.normalizeHubToken(null));
+        assertNull(Sync.normalizeHubToken(""));
+        assertNull(Sync.normalizeHubToken("   "));
+        assertEquals("secret-123", Sync.normalizeHubToken("  secret-123  "));
+    }
+
+    @Test
+    public void applyHubAuthSetsBearerHeaderOnlyWhenPresent() {
+        final okhttp3.Request withToken = Sync.applyHubAuth(
+                new okhttp3.Request.Builder().url("http://example.invalid/sync"),
+                "  secret-123 ").build();
+        assertEquals("Bearer secret-123", withToken.header("Authorization"));
+
+        final okhttp3.Request withoutToken = Sync.applyHubAuth(
+                new okhttp3.Request.Builder().url("http://example.invalid/sync"),
+                "   ").build();
+        assertNull(withoutToken.header("Authorization"));
     }
 }

@@ -230,7 +230,6 @@ public final class SegmentFinder {
                 lookup(imdbId, tmdbId, season, episode, durationSec, new Emitter(callback));
             } catch (Throwable t) {
                 Utils.log("segments: lookup failed " + t);
-                io.sentry.Sentry.captureException(t);
             }
         }, "SegmentFinder");
         thread.setDaemon(true);

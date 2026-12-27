@@ -50,6 +50,8 @@ final class Sync {
     static final String PREF_FOLDER = "syncFolder";
     /** Discovery-hub's address, {@code http://host:port}; empty when there is none. Stays here. */
     static final String PREF_HUB = "syncHub";
+    /** Bearer token for Discovery-hub {@code /sync/*}; empty when none is required. Stays here. */
+    static final String PREF_HUB_TOKEN = "syncHubToken";
     /** What the last run with the folder did, one line for the settings screen. Not on the screen's XML. */
     static final String PREF_FOLDER_STATUS = "syncFolderStatus";
     /** The name of this device's own file in the folder, chosen once (see {@link #ownFile}). */
@@ -69,7 +71,7 @@ final class Sync {
             "decoderPriority", "tunneling", "mapDV7ToHevc", "refuseDolbyVision", "removeHdr10Plus",
             "backBufferMs", "allFilesAccess",
             "togetherNick", "togetherPassword",
-            PREF_POSITIONS, PREF_WATCHED, PREF_SETTINGS, PREF_FOLDER, PREF_HUB));
+            PREF_POSITIONS, PREF_WATCHED, PREF_SETTINGS, PREF_FOLDER, PREF_HUB, PREF_HUB_TOKEN));
 
     /** When each setting was last changed by hand here - kept apart from the settings themselves. */
     private static final String TIMES = "sync_setting_times";
@@ -424,6 +426,34 @@ final class Sync {
         return withScheme.replaceAll("/+$", "");
     }
 
+    static boolean isDeviceLocal(final String key) {
+        return STAYS_HERE.contains(key);
+    }
+
+    @androidx.annotation.Nullable
+    static String normalizeHubToken(@androidx.annotation.Nullable final String stored) {
+        if (stored == null) {
+            return null;
+        }
+        final String trimmed = stored.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    @androidx.annotation.Nullable
+    static String hubToken(final Context context) {
+        return normalizeHubToken(PreferenceManager.getDefaultSharedPreferences(context)
+                .getString(PREF_HUB_TOKEN, ""));
+    }
+
+    static okhttp3.Request.Builder applyHubAuth(final okhttp3.Request.Builder builder,
+                                                @androidx.annotation.Nullable final String token) {
+        final String normalized = normalizeHubToken(token);
+        if (normalized != null) {
+            builder.header("Authorization", "Bearer " + normalized);
+        }
+        return builder;
+    }
+
     /** What this box is called on the hub: its file's name without the wrapping. */
     static String hubDevice(final Context context) {
         // The hub takes at most 80 characters of [A-Za-z0-9._-], which is what ownFile is made of;
@@ -435,8 +465,10 @@ final class Sync {
     private static FolderRun fromHub(final Context context, final String hub) throws Exception {
         final FolderRun run = new FolderRun();
         final String device = hubDevice(context);
-        final okhttp3.Request list = new okhttp3.Request.Builder()
-                .url(hub + "/sync?except=" + Uri.encode(device)).build();
+        final String token = hubToken(context);
+        final okhttp3.Request list = applyHubAuth(
+                new okhttp3.Request.Builder().url(hub + "/sync?except=" + Uri.encode(device)),
+                token).build();
         try (okhttp3.Response response = PlayerActivity.MEDIA_HTTP_CLIENT.newCall(list).execute()) {
             final okhttp3.ResponseBody body = response.body();
             if (!response.isSuccessful() || body == null) {
@@ -453,11 +485,12 @@ final class Sync {
                 take(context, run, "hub #" + i + " " + document.optString("device"), document.toString());
             }
         }
-        final okhttp3.Request put = new okhttp3.Request.Builder()
-                .url(hub + "/sync/" + Uri.encode(device))
-                .put(okhttp3.RequestBody.create(collect(context).toJson().getBytes(StandardCharsets.UTF_8),
-                        okhttp3.MediaType.parse("application/json")))
-                .build();
+        final okhttp3.Request put = applyHubAuth(
+                new okhttp3.Request.Builder()
+                        .url(hub + "/sync/" + Uri.encode(device))
+                        .put(okhttp3.RequestBody.create(collect(context).toJson().getBytes(StandardCharsets.UTF_8),
+                                okhttp3.MediaType.parse("application/json"))),
+                token).build();
         try (okhttp3.Response response = PlayerActivity.MEDIA_HTTP_CLIENT.newCall(put).execute()) {
             if (!response.isSuccessful()) {
                 throw new IOException("PUT /sync " + response.code());

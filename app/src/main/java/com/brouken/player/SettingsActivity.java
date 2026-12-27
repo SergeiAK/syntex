@@ -467,6 +467,12 @@ public class SettingsActivity extends AppCompatActivity
                 final String address = Sync.hub(context);
                 hub.setSummary(address == null ? getString(R.string.pref_sync_hub_summary) : address);
             }
+            final EditTextPreference hubToken = findPreference(Sync.PREF_HUB_TOKEN);
+            if (hubToken != null) {
+                hubToken.setSummary(Sync.hubToken(context) == null
+                        ? getString(R.string.pref_sync_hub_token_summary)
+                        : "••••••");
+            }
             final Preference now = findPreference("syncFolderNow");
             if (now != null) {
                 now.setVisible(Sync.shared(context));
@@ -897,11 +903,6 @@ public class SettingsActivity extends AppCompatActivity
                 });
             }
 
-            Preference crashReporting = findPreference("crashReporting");
-            if (crashReporting != null && !BuildConfig.ENABLE_CRASH_REPORTING) {
-                crashReporting.setVisible(false);
-            }
-
             Preference sendAppLog = findPreference("sendAppLog");
             if (sendAppLog != null) {
                 sendAppLog.setOnPreferenceClickListener(preference -> {
@@ -953,6 +954,22 @@ public class SettingsActivity extends AppCompatActivity
                 final Preference hub = findPreference(Sync.PREF_HUB);
                 if (hub != null) {
                     hub.setOnPreferenceChangeListener((preference, value) -> {
+                        // Posted: the value is stored only once this listener has said yes.
+                        getListView().post(() -> {
+                            if (!isAdded()) {
+                                return;
+                            }
+                            bindSyncFolder();
+                            if (Sync.hub(requireContext()) != null) {
+                                syncFolderNow();
+                            }
+                        });
+                        return true;
+                    });
+                }
+                final Preference hubToken = findPreference(Sync.PREF_HUB_TOKEN);
+                if (hubToken != null) {
+                    hubToken.setOnPreferenceChangeListener((preference, value) -> {
                         // Posted: the value is stored only once this listener has said yes.
                         getListView().post(() -> {
                             if (!isAdded()) {
