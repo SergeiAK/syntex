@@ -280,4 +280,71 @@ public class PlaylistRequestTest {
                 .replace(' ', ' '));
         assertNull(PlaylistRequest.airDateText(null, java.util.Locale.US));
     }
+
+    @Test
+    public void progressConfigUsesDefaultsAndClampsRanges() {
+        final Bundle defaults = new Bundle().put("url", "https://hub.local/playback/session/abc");
+        final PlaylistRequest readDefaults = PlaylistRequest.read(playlist(
+                episode("https://host/s1e1.mkv", 1, 1, "Pilot")
+                        .put(PlaylistRequest.EXTRA_PROGRESS_SOURCE, "{\"name\":\"jellyfin\",\"item\":\"ep-1\"}"))
+                .put(PlaylistRequest.EXTRA_PROGRESS, defaults));
+        assertNull(readDefaults.error);
+        assertTrue(readDefaults.warnings.isEmpty());
+        assertEquals("https://hub.local/playback/session/abc", readDefaults.progress.url);
+        assertNull(readDefaults.progress.token);
+        assertEquals(30, readDefaults.progress.intervalSec);
+        assertEquals(90, readDefaults.progress.watchedPercent);
+        assertNull(readDefaults.progress.expiresAtMs);
+        assertEquals("{\"name\":\"jellyfin\",\"item\":\"ep-1\"}", readDefaults.items.get(0).progressSource);
+
+        final Bundle clampedLow = new Bundle()
+                .put("url", "http://hub.local/playback/session/low")
+                .put("token", "secret-token")
+                .put("interval_s", 5)
+                .put("watched_percent", 10)
+                .put("expires_at", 1798521323456L);
+        final PlaylistRequest.ProgressConfig low = PlaylistRequest.readProgress(clampedLow, new ArrayList<>());
+        assertEquals("secret-token", low.token);
+        assertEquals(10, low.intervalSec);
+        assertEquals(50, low.watchedPercent);
+        assertEquals(Long.valueOf(1798521323456L), low.expiresAtMs);
+
+        final Bundle clampedHigh = new Bundle()
+                .put("url", "https://hub.local/playback/session/high")
+                .put("interval_s", 999)
+                .put("watched_percent", 150);
+        final PlaylistRequest.ProgressConfig high = PlaylistRequest.readProgress(clampedHigh, new ArrayList<>());
+        assertEquals(300, high.intervalSec);
+        assertEquals(100, high.watchedPercent);
+    }
+
+    @Test
+    public void invalidProgressAndProgressSourceAreDroppedWithWarningsWithoutLeakingValues() {
+        final PlaylistRequest badUrl = PlaylistRequest.read(playlist(
+                episode("https://host/s1e1.mkv", 1, 1, "Pilot")
+                        .put(PlaylistRequest.EXTRA_PROGRESS_SOURCE, "not-json"))
+                .put(PlaylistRequest.EXTRA_PROGRESS, new Bundle()
+                        .put("url", "ftp://secret-host/session")
+                        .put("token", "super-secret")));
+        assertNull(badUrl.error);
+        assertNull(badUrl.progress);
+        assertNull(badUrl.items.get(0).progressSource);
+        assertEquals(2, badUrl.warnings.size());
+        for (String warning : badUrl.warnings) {
+            assertFalse(warning.contains("secret-host"));
+            assertFalse(warning.contains("super-secret"));
+        }
+
+        final PlaylistRequest notBundle = PlaylistRequest.read(playlist(
+                episode("https://host/s1e1.mkv", 1, 1, "Pilot")
+                        .put(PlaylistRequest.EXTRA_PROGRESS_SOURCE, "[1,2,3]"))
+                .put(PlaylistRequest.EXTRA_PROGRESS, "invalid"));
+        assertNull(notBundle.error);
+        assertNull(notBundle.progress);
+        assertNull(notBundle.items.get(0).progressSource);
+        assertEquals(Arrays.asList(
+                "progress is not a Bundle; skipped",
+                "items[0]: progress_source is not a JSON object; skipped"),
+                notBundle.warnings);
+    }
 }

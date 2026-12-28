@@ -1281,6 +1281,8 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     static final String API_IMDB_ID = "imdb_id";
     static final String API_ID = "id";
     static final String API_END_BY = "end_by";
+    static final String API_PROGRESS_SYNCED = "progress_synced";
+    private static final long PROGRESS_FINISH_AWAIT_MS = 400L;
     // Manual video-quality contract (LAMPA -> player): parallel label/url arrays for the current item,
     // and per-episode variants keyed "<prefix>.$index" (mirrors the video_list.* pattern).
     static final String API_QUALITY_LEVELS = "quality_levels";
@@ -1313,6 +1315,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
     Parcelable apiPlaylistResultCallback;
     // What a `playlist` launch is answered with (section 7 of the contract); null for any other launch.
     PlaylistReport apiPlaylistReport;
+    ProgressSession apiProgressSession;
     // The resume mode a `playlist` launch plays by (its ask_resume), over the viewer's; null otherwise.
     String apiPlaylistResumeMode;
     // Episode metadata received via the launch Intent (from LAMPA, com.justplus.player branch). Stored for
@@ -1752,6 +1755,12 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             // And for the same reason on the same tick: what a launcher gets back is what played.
             rememberReport();
             notePlaylistProgress();
+            if (apiProgressSession != null && player != null && player.isPlaying()
+                    && hasValidProgressPosition()) {
+                final int progressIdx = currentProgressItemIndex();
+                apiProgressSession.onPlayingTick(progressIdx, currentProgressPositionMs(),
+                        currentItemDurationMs(), SystemClock.elapsedRealtime());
+            }
             if (player != null && player.isPlaying()) {
                 playerView.postDelayed(this, SKIP_POLL_INTERVAL_MS);
             }
@@ -3461,6 +3470,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         }
         // Before anything here can build a player: the browser's stills must not take a decoder now.
         NetworkThumbs.playerVisible(true);
+        ProgressQueue.get(this).drainNow();
         Utils.log("onStart" + (player == null ? ", no player" : player.getPlayerError() != null
                 ? ", player failed while away" : ", state " + stateName(player.getPlaybackState())));
         updateSubtitleStyle(this);
@@ -3572,6 +3582,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             return;
         }
         // Every leave and every stop but a recreate (screen off, Home, Back, the task swiped away).
+        flushProgressSession();
         sendPlaylistReport();
         // Where the viewer stopped, told to the shared folder. A moment later rather than now: the
         // position is written further down this stop, or by the release that follows it.
@@ -3718,6 +3729,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             state.putLongArray("playlistReport", apiPlaylistReport.save());
             state.putString("playlistReportUri", apiPlaylistReport.uri());
             state.putString("playlistReportError", apiPlaylistReport.errorMessage());
+            if (apiProgressSession != null) {
+                state.putLongArray("progressLastTs", apiProgressSession.saveLastTs(apiMediaItems.size()));
+            }
             if (playlistTrackChanges != null) {
                 state.putBundle(TrackMemory.EXTRA, new Bundle(playlistTrackChanges));
             }
@@ -3774,6 +3788,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             if (report != null) {
                 apiPlaylistReport = report;
             }
+            if (apiProgressSession != null) {
+                apiProgressSession.restoreLastTs(state.getLongArray("progressLastTs"));
+            }
             final Bundle trackChanges = state.getBundle(TrackMemory.EXTRA);
             if (playlistTrackChanges != null && trackChanges != null) {
                 playlistTrackChanges = trackChanges;
@@ -3803,6 +3820,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         // onStop skips everything after a hand-over, the report too: the caller of this session hears
         // now, while the player is still ours. A session carried on by the new screen reports again from
         // there; a repeat is harmless (contract section 8).
+        flushProgressSession();
         sendPlaylistReport();
         finish();
         releasePlayer(true);
@@ -3914,6 +3932,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
 
     @Override
     public void finish() {
+        flushProgressSession();
+        final Boolean progressSynced = apiProgressSession != null
+                ? apiProgressSession.awaitAndIsSynced(PROGRESS_FINISH_AWAIT_MS) : null;
         if (apiPlaylistReport != null) {
             notePlaylistProgress();
             final Intent result = playlistResult(apiPlaylistReport.snapshot());
@@ -3928,6 +3949,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 if (!changes.isEmpty()) {
                     result.putExtra(TrackMemory.EXTRA, changes);
                 }
+            }
+            if (progressSynced != null) {
+                result.putExtra(API_PROGRESS_SYNCED, progressSynced.booleanValue());
             }
             setResult(Activity.RESULT_OK, result);
         } else if (intentReturnResult) {
@@ -3966,6 +3990,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             }
             if (uri != null) {
                 intent.setData(uri);
+            }
+            if (progressSynced != null) {
+                intent.putExtra(API_PROGRESS_SYNCED, progressSynced.booleanValue());
             }
             setResult(Activity.RESULT_OK, intent);
         }
@@ -4137,6 +4164,18 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
 
             if (bundle != null) {
                 intentReturnResult = bundle.getBoolean(API_RETURN_RESULT);
+                final PlaylistRequest.ProgressConfig singleProgress =
+                        PlaylistRequest.readProgress(bundle.get(PlaylistRequest.EXTRA_PROGRESS), null);
+                if (singleProgress != null) {
+                    apiAccess = true;
+                    mPrefs.setPersistent(false);
+                    apiProgressSession = ProgressSession.forSingle(
+                            ProgressQueue.get(this),
+                            singleProgress,
+                            apiSeason >= 0 ? apiSeason : null,
+                            apiEpisode >= 0 ? apiEpisode : null,
+                            PlaylistRequest.readProgressSource(bundle, "intent", null));
+                }
 
                 if (bundle.containsKey(API_POSITION)) {
                     mPrefs.updatePosition((long) bundle.getInt(API_POSITION));
@@ -4166,6 +4205,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         final PlaylistRequest request = PlaylistRequest.read(playlist != null ? playlist : new Bundle());
         Utils.log("playlist: " + request.items.size() + " items, start " + request.startIndex
                 + ", ask_resume " + request.askResume + ", callback " + (request.resultCallback != null)
+                + ", progress " + (request.progress != null)
                 + (request.warnings.isEmpty() ? "" : ", dropped " + request.warnings));
         if (request.error != null) {
             refusePlaylist(request);
@@ -4257,6 +4297,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         apiPlaylistStartIndex = request.startIndex;
         apiExtrasIndex = request.startIndex;
         apiPlaylistReport = new PlaylistReport(size, request.startIndex);
+        apiProgressSession = ProgressSession.forPlaylist(ProgressQueue.get(this), request);
         final PlaylistRequest.Item start = request.items.get(request.startIndex);
         apiSeason = start.season != null ? start.season : -1;
         apiEpisode = start.episode != null ? start.episode : -1;
@@ -4302,6 +4343,52 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             }
         }
         finish();
+    }
+
+    private boolean hasValidProgressPosition() {
+        if (player == null || !haveMedia) {
+            return false;
+        }
+        final int state = player.getPlaybackState();
+        return state == Player.STATE_READY
+                || (state == Player.STATE_BUFFERING && player.getCurrentPosition() > 0);
+    }
+
+    private int currentProgressItemIndex() {
+        if (apiMediaItems.isEmpty()) {
+            return 0;
+        }
+        return player != null ? player.getCurrentMediaItemIndex() : apiPlaylistStartIndex;
+    }
+
+    private long currentProgressPositionMs() {
+        return player != null && player.isCurrentMediaItemSeekable()
+                ? Math.max(0L, player.getCurrentPosition()) : 0L;
+    }
+
+    private long currentItemDurationMs() {
+        if (player == null) {
+            return 0L;
+        }
+        final long duration = player.getDuration();
+        return duration != C.TIME_UNSET && duration > 0L ? duration : 0L;
+    }
+
+    private void flushProgressSession() {
+        if (apiProgressSession == null) {
+            return;
+        }
+        final int itemIndex = currentProgressItemIndex();
+        final boolean hasValid = hasValidProgressPosition();
+        long position = currentProgressPositionMs();
+        long duration = currentItemDurationMs();
+        boolean usable = hasValid;
+        if (!usable && apiMediaItems.isEmpty() && reportDuration > 0L) {
+            position = Math.max(0L, reportPosition);
+            duration = reportDuration;
+            usable = true;
+        }
+        apiProgressSession.onStopOrFinish(itemIndex, position, duration, usable);
     }
 
     /** The item playing now into the playlist report, once it has really started (ready, or past 0). */
@@ -4389,6 +4476,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             history[i] = entry;
         }
         result.putExtra("history", history);
+        if (apiProgressSession != null) {
+            result.putExtra(API_PROGRESS_SYNCED, apiProgressSession.isAllSynced());
+        }
         return result;
     }
 
@@ -5438,7 +5528,9 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
 
     void resetApiAccess() {
         // A new launch replacing the session: the old session's callback hears how it ended (section 8).
+        flushProgressSession();
         sendPlaylistReport();
+        apiProgressSession = null;
         apiPlaylistReport = null;
         apiPlaylistResumeMode = null;
         playlistTrackChanges = null;
@@ -14454,6 +14546,10 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         if (apiPlaylistReport != null) {
             apiPlaylistReport.ended(player.getCurrentMediaItemIndex(), System.currentTimeMillis() / 1000);
         }
+        if (apiProgressSession != null) {
+            apiProgressSession.onItemLeaving(currentProgressItemIndex(),
+                    currentProgressPositionMs(), currentItemDurationMs(), true);
+        }
         clearSkipUndo();
         steppedBySkip = true;
         // A panel up at this point is Media3's, raised by the end-of-item pause under the card, never one
@@ -14479,6 +14575,10 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         Utils.log("next episode: declined, closing at the end");
         if (apiPlaylistReport != null && player != null) {
             apiPlaylistReport.ended(player.getCurrentMediaItemIndex(), System.currentTimeMillis() / 1000);
+        }
+        if (apiProgressSession != null && player != null) {
+            apiProgressSession.onEnded(currentProgressItemIndex(),
+                    currentProgressPositionMs(), currentItemDurationMs());
         }
         savePlayer();
         if (player != null) {
@@ -18220,6 +18320,17 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
             // manual jump back to it straight to its last frame, from where it advances off again.
             if (oldIndex != newIndex) {
                 final boolean playedToEnd = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION;
+                if (apiProgressSession != null) {
+                    long oldDuration = 0L;
+                    final Timeline timeline = player.getCurrentTimeline();
+                    if (!timeline.isEmpty() && oldIndex >= 0 && oldIndex < timeline.getWindowCount()) {
+                        final long wDur = timeline.getWindow(oldIndex, new Timeline.Window()).getDurationMs();
+                        if (wDur != C.TIME_UNSET && wDur > 0L) {
+                            oldDuration = wDur;
+                        }
+                    }
+                    apiProgressSession.onItemLeaving(oldIndex, oldPosition.positionMs, oldDuration, playedToEnd);
+                }
                 final long leftAt = playedToEnd ? 0 : oldPosition.positionMs;
                 rememberEpisodePosition(oldIndex, leftAt);
                 // And on disk, keyed by the episode's own uri: the array above lives for this session
@@ -18534,6 +18645,16 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         public void onIsPlayingChanged(boolean isPlaying) {
             Utils.log("playing=" + isPlaying + (player != null ? " playWhenReady=" + player.getPlayWhenReady()
                     + " state=" + stateName(player.getPlaybackState()) : ""));
+            if (apiProgressSession != null) {
+                apiProgressSession.onIsPlayingChanged(
+                        isPlaying,
+                        currentProgressItemIndex(),
+                        currentProgressPositionMs(),
+                        currentItemDurationMs(),
+                        player != null && player.getPlaybackState() == Player.STATE_ENDED,
+                        hasValidProgressPosition(),
+                        SystemClock.elapsedRealtime());
+            }
             if (isPlaying && steppedHiddenAtMs != 0) {
                 // The press that made the step (its key-up lands just after) is not one that asked for them.
                 final boolean asked = lastInputAtMs > steppedHiddenAtMs + 700;
@@ -18795,6 +18916,10 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 if (apiPlaylistReport != null) {
                     apiPlaylistReport.completed(player.getCurrentMediaItemIndex(),
                             System.currentTimeMillis() / 1000);
+                }
+                if (apiProgressSession != null) {
+                    apiProgressSession.onEnded(currentProgressItemIndex(),
+                            currentProgressPositionMs(), currentItemDurationMs());
                 }
                 // A single item, or the last of a playlist, ends here rather than in an end-of-item pause.
                 if (sleepAtEndOfItem) {

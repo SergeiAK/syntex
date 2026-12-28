@@ -13,6 +13,7 @@
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <queries>
         <intent>
@@ -62,9 +63,13 @@
         <!-- What this build reads from a launch's playlist beyond the documented contract, for a launcher
              to ask before it relies on it (the versionCode follows the release tag and cannot tell builds
              apart). segment_type: a skip segment's "type" makes the launcher's segments one voice in the
-             lookup instead of the whole answer (IntentSegmentsSource.isTyped). Syntex HUB checks it. -->
+             lookup instead of the whole answer (IntentSegmentsSource.isTyped). progress_callback: live
+             playback progress PUT callback (playlist.progress / progress_source). Syntex HUB checks it. -->
         <meta-data
             android:name="com.syntex.playlist.segment_type"
+            android:value="true" />
+        <meta-data
+            android:name="com.syntex.playlist.progress_callback"
             android:value="true" />
 
         <!-- autoRemoveFromRecents: a launcher (Lampa, MX-style api) starts every episode with its own data

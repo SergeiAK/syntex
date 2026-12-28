@@ -28,6 +28,22 @@ import java.util.List;
 final class PlaylistRequest {
 
     static final String EXTRA = "playlist";
+    static final String EXTRA_PROGRESS = "progress";
+    static final String EXTRA_PROGRESS_SOURCE = "progress_source";
+    static final int DEFAULT_PROGRESS_INTERVAL_SEC = 30;
+    static final int MIN_PROGRESS_INTERVAL_SEC = 10;
+    static final int MAX_PROGRESS_INTERVAL_SEC = 300;
+    static final int DEFAULT_WATCHED_PERCENT = 90;
+    static final int MIN_WATCHED_PERCENT = 50;
+    static final int MAX_WATCHED_PERCENT = 100;
+
+    static final class ProgressConfig {
+        String url;
+        String token;
+        int intervalSec;
+        int watchedPercent;
+        Long expiresAtMs;
+    }
 
     static final class Subtitle {
         String uri;
@@ -60,6 +76,8 @@ final class PlaylistRequest {
         final List<Subtitle> subtitles = new ArrayList<>();
         /** A Jellyfin trickplay set by address; null when none was sent or it was unusable. */
         TrickplaySet trickplay;
+        /** Optional opaque JSON object forwarded verbatim as {@code source} in progress PUTs. */
+        String progressSource;
     }
 
     /**
@@ -92,6 +110,8 @@ final class PlaylistRequest {
     String rememberedSubtitles;
     /** The caller's {@code result_callback}, a PendingIntent; kept as it came. */
     Parcelable resultCallback;
+    /** Optional live progress callback configuration; null when absent or invalid. */
+    ProgressConfig progress;
     final List<Item> items = new ArrayList<>();
     /** One of section 6.3's messages, or null for a request that plays. */
     String error;
@@ -118,6 +138,7 @@ final class PlaylistRequest {
         }
         final Object callback = playlist.get("result_callback");
         request.resultCallback = callback instanceof Parcelable ? (Parcelable) callback : null;
+        request.progress = readProgress(playlist.get(EXTRA_PROGRESS), request.warnings);
 
         final List<Object> items = bundles(playlist.get("items"));
         if (items == null || items.isEmpty()) {
@@ -158,6 +179,7 @@ final class PlaylistRequest {
         item.segments = string(bundle, "segments");
         item.positionMs = time(bundle, "position");
         item.trickplay = trickplay(bundle.get("trickplay"), path);
+        item.progressSource = readProgressSource(bundle, path, warnings);
 
         String firstSelected = null;
         final List<Object> qualities = bundles(bundle.get("qualities"));
@@ -217,6 +239,72 @@ final class PlaylistRequest {
             }
         }
         return item;
+    }
+
+    /**
+     * Optional {@code progress} bundle from the playlist or a standalone launch intent.
+     * Raw URL and token values are never included in warnings.
+     */
+    static ProgressConfig readProgress(final Object value, final List<String> warnings) {
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof Bundle)) {
+            if (warnings != null) {
+                warnings.add("progress is not a Bundle; skipped");
+            }
+            return null;
+        }
+        final Bundle bundle = (Bundle) value;
+        final String url = string(bundle, "url");
+        if (url == null || !isHttpUrl(url)) {
+            if (warnings != null) {
+                warnings.add("progress needs http(s) url; skipped");
+            }
+            return null;
+        }
+        final ProgressConfig config = new ProgressConfig();
+        config.url = url;
+        config.token = string(bundle, "token");
+        final Integer interval = integer(bundle.get("interval_s"));
+        config.intervalSec = interval == null
+                ? DEFAULT_PROGRESS_INTERVAL_SEC
+                : clamp(interval, MIN_PROGRESS_INTERVAL_SEC, MAX_PROGRESS_INTERVAL_SEC);
+        final Integer watched = integer(bundle.get("watched_percent"));
+        config.watchedPercent = watched == null
+                ? DEFAULT_WATCHED_PERCENT
+                : clamp(watched, MIN_WATCHED_PERCENT, MAX_WATCHED_PERCENT);
+        config.expiresAtMs = whole(bundle.get("expires_at"));
+        return config;
+    }
+
+    /** Optional opaque JSON object string forwarded verbatim as {@code source} in progress PUTs. */
+    static String readProgressSource(final Bundle bundle, final String path, final List<String> warnings) {
+        final String raw = string(bundle, EXTRA_PROGRESS_SOURCE);
+        if (raw == null) {
+            return null;
+        }
+        if (raw.startsWith("{")) {
+            try {
+                new org.json.JSONObject(raw);
+                return raw;
+            } catch (org.json.JSONException ignored) {
+                // Handled below without leaking raw content.
+            }
+        }
+        if (warnings != null) {
+            warnings.add((path != null ? path + ": " : "") + "progress_source is not a JSON object; skipped");
+        }
+        return null;
+    }
+
+    private static boolean isHttpUrl(final String url) {
+        final String lower = url.toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
+    private static int clamp(final int value, final int min, final int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     /** The {@code trickplay} bundle, or null - with a warning when one was sent but cannot be used. */

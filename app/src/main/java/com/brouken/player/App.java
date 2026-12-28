@@ -60,6 +60,8 @@ public class App extends Application {
         Sync.watchSettings(this);
         // Lets the skip-segment lookups honour the caching their sources ask for (see the method).
         SegmentFinder.setCacheDir(getCacheDir());
+        // Drain any persisted live progress updates from a previous session.
+        ProgressQueue.init(this);
         // Any uncaught crash lands on ErrorActivity.
         ErrorActivity.installCrashHandler(this);
     }
