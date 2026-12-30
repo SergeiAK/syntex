@@ -16212,6 +16212,11 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         // below can install the live AudioPassthroughDenylistSink from a device's very first play —
         // it needs to be present before any revocation exists, so a first stall can revoke into it
         // without a player rebuild (see recoverByRevokingAudioMime()).
+        // Also when Dolby Vision is refused outright: without the mapping Media3 answers that a
+        // profile 7 track has no HEVC alternative, so the decoder this very selector hands it
+        // reads back as "exceeds capabilities" — which plays, but drops those renditions out of
+        // the quality list. The refusal means no Dolby Vision anywhere, so mapping it is free.
+        final boolean mapDv7ToHevc = mPrefs.mapDV7ToHevc || mPrefs.refuseDolbyVision;
         DefaultRenderersFactory baseRenderersFactory = new DefaultRenderersFactory(this) {
             @Override
             protected void buildAudioRenderers(Context context, int extensionRendererMode,
@@ -16358,7 +16363,51 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                                 && FfmpegVideoPolicy.preferUpFront(format)) {
                             return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
                         }
-                        return super.supportsFormat(selector, format);
+                        final int res = super.supportsFormat(selector, format);
+                        if (mapDv7ToHevc
+                                && Dv7HevcSupport.isDolbyVisionProfile7(format)
+                                && RendererCapabilities.getFormatSupport(res) != C.FORMAT_HANDLED) {
+                            final int hevcRes = super.supportsFormat(selector,
+                                    Dv7HevcSupport.hevcFallbackFormat(format));
+                            if (RendererCapabilities.getFormatSupport(hevcRes)
+                                    > RendererCapabilities.getFormatSupport(res)) {
+                                return hevcRes;
+                            }
+                        }
+                        return res;
+                    }
+
+                    @Override
+                    protected List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> getDecoderInfos(
+                            MediaCodecSelector selector, Format format,
+                            boolean requiresSecureDecoder)
+                            throws MediaCodecUtil.DecoderQueryException {
+                        final List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> base =
+                                super.getDecoderInfos(selector, format, requiresSecureDecoder);
+                        if (!mapDv7ToHevc || !Dv7HevcSupport.isDolbyVisionProfile7(format)) {
+                            return base;
+                        }
+                        final List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> hevc =
+                                selector.getDecoderInfos(MimeTypes.VIDEO_H265,
+                                        requiresSecureDecoder, /* requiresTunnelingDecoder= */ false);
+                        if (hevc.isEmpty()) {
+                            return base;
+                        }
+                        final ArrayList<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> combined =
+                                new ArrayList<>(base);
+                        for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info : hevc) {
+                            boolean seen = false;
+                            for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo existing : combined) {
+                                if (existing.name.equals(info.name)) {
+                                    seen = true;
+                                    break;
+                                }
+                            }
+                            if (!seen) {
+                                combined.add(info);
+                            }
+                        }
+                        return combined;
                     }
 
                     @Override
@@ -16603,12 +16652,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
                 // Several decoders often claim the same mime, and the first one is not always the one that
                 // works. Without this, a decoder that fails to initialise ends playback outright instead
                 // of letting the next candidate try.
-                .setEnableDecoderFallback(true)
-                // Also when Dolby Vision is refused outright: without the mapping Media3 answers that a
-                // profile 7 track has no HEVC alternative, so the decoder this very selector hands it
-                // reads back as "exceeds capabilities" — which plays, but drops those renditions out of
-                // the quality list. The refusal means no Dolby Vision anywhere, so mapping it is free.
-                .setMapDV7ToHevc(mPrefs.mapDV7ToHevc || mPrefs.refuseDolbyVision);
+                .setEnableDecoderFallback(true);
         // One combined codec selector for three independent needs:
         // - every video track: wait for a still the browser is taking of a network file to let go of
         //   its hardware decoder (see NetworkThumbs). On an Amlogic box a VC-1 still in progress
@@ -19376,7 +19420,7 @@ public class PlayerActivity extends Activity implements Dialogs.Anchored {
         // remapping a decoder that works, while this runs after one has already failed, and a base-layer
         // picture beats an error screen.
         if (!MimeTypes.VIDEO_DOLBY_VISION.equals(failingFormat.sampleMimeType)
-                || !MimeTypes.VIDEO_H265.equals(MediaCodecUtil.getAlternativeCodecMimeType(
+                || !MimeTypes.VIDEO_H265.equals(Dv7HevcSupport.alternativeCodecMimeType(
                         failingFormat, /* mapDv7ToHevc= */ true))) {
             return false;
         }

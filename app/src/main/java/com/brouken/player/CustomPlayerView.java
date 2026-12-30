@@ -1,5 +1,6 @@
 package com.brouken.player;
 
+import android.animation.AnimatorSet;
 import android.content.Context;
 import android.graphics.Rect;
 import android.media.AudioManager;
@@ -23,8 +24,11 @@ import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.DefaultTimeBar;
+import androidx.media3.ui.PlayerControlView;
 import androidx.media3.ui.PlayerView;
 
+import java.lang.reflect.Field;
 import java.util.Collections;
 
 public class CustomPlayerView extends PlayerView implements GestureDetector.OnGestureListener, ScaleGestureDetector.OnScaleGestureListener {
@@ -119,7 +123,7 @@ public class CustomPlayerView extends PlayerView implements GestureDetector.OnGe
         if (!isControllerFullyVisible()) {
             seekProgress = true;
             setSeekLook(true);
-            showProgress();
+            showSeekBarOnly();
         }
     }
 
@@ -165,8 +169,66 @@ public class CustomPlayerView extends PlayerView implements GestureDetector.OnGe
             seekProgress = false;
             setSeekLook(false);
             if (!isControllerFullyVisible()) {
-                hideControllerImmediately();
+                hideSeekControllerImmediately();
             }
+        }
+    }
+
+    private void hideSeekControllerImmediately() {
+        final PlayerControlView controller = findViewById(androidx.media3.ui.R.id.exo_controller);
+        if (controller != null) {
+            controller.hideImmediately();
+        } else {
+            hideController();
+        }
+    }
+
+    private void showSeekBarOnly() {
+        final PlayerControlView controller = findViewById(androidx.media3.ui.R.id.exo_controller);
+        if (controller == null) {
+            return;
+        }
+        try {
+            final Field managerField = PlayerControlView.class.getDeclaredField("controlViewLayoutManager");
+            managerField.setAccessible(true);
+            final Object manager = managerField.get(controller);
+            if (manager == null) {
+                return;
+            }
+            final Class<?> managerClass = manager.getClass();
+            final Field uxStateField = managerClass.getDeclaredField("uxState");
+            uxStateField.setAccessible(true);
+            final int uxState = uxStateField.getInt(manager);
+            if (uxState == 0) {
+                final Field hideMainBarAnimatorField = managerClass.getDeclaredField("hideMainBarAnimator");
+                hideMainBarAnimatorField.setAccessible(true);
+                final Object animator = hideMainBarAnimatorField.get(manager);
+                if (animator instanceof AnimatorSet) {
+                    ((AnimatorSet) animator).start();
+                }
+            } else if (uxState == 2) {
+                uxStateField.setInt(manager, 1);
+                controller.setVisibility(View.VISIBLE);
+                final Field timeBarField = managerClass.getDeclaredField("timeBar");
+                timeBarField.setAccessible(true);
+                final View timeBar = (View) timeBarField.get(manager);
+                if (timeBar instanceof DefaultTimeBar) {
+                    ((DefaultTimeBar) timeBar).hideScrubber(false);
+                }
+                final float ty = getResources().getDimension(androidx.media3.ui.R.dimen.exo_styled_bottom_bar_height)
+                        - getResources().getDimension(androidx.media3.ui.R.dimen.exo_styled_progress_bar_height);
+                if (timeBar != null) {
+                    timeBar.setTranslationY(ty);
+                }
+                final Field bottomBarField = managerClass.getDeclaredField("bottomBar");
+                bottomBarField.setAccessible(true);
+                final ViewGroup bottomBar = (ViewGroup) bottomBarField.get(manager);
+                if (bottomBar != null) {
+                    bottomBar.setTranslationY(ty);
+                }
+            }
+        } catch (ReflectiveOperationException e) {
+            Utils.log("showSeekBarOnly failed: " + e.getMessage());
         }
     }
 

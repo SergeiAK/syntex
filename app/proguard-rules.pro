@@ -1,6 +1,6 @@
 # Syntex R8 / ProGuard keep rules.
 # R8 full mode is off (android.r8.strictFullModeForKeepRules=false), and AAR consumer rules are
-# merged automatically from media3, lib-decoder-av1, lib-decoder-ffmpeg, lib-exoplayer, and lib-ui.
+# merged automatically from media3, lib-decoder-av1, and lib-decoder-ffmpeg.
 
 # Preserve source file names and line numbers for readable crash reports in ErrorActivity.
 -keepattributes SourceFile,LineNumberTable
@@ -28,6 +28,16 @@
 # PlayerActivity.java
 -keepclassmembers class androidx.media3.ui.PlayerControlView {
     androidx.media3.ui.TrackNameProvider trackNameProvider;
+}
+# CustomPlayerView.java (showSeekBarOnly)
+-keepclassmembers class androidx.media3.ui.PlayerControlView {
+    androidx.media3.ui.PlayerControlViewLayoutManager controlViewLayoutManager;
+}
+-keepclassmembers class androidx.media3.ui.PlayerControlViewLayoutManager {
+    int uxState;
+    android.animation.AnimatorSet hideMainBarAnimator;
+    android.view.View timeBar;
+    android.view.ViewGroup bottomBar;
 }
 # QuickTimeWithoutFtyp.java
 -keepclassmembers class androidx.media3.extractor.mp4.Mp4Extractor {

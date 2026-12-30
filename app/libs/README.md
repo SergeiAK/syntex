@@ -42,7 +42,7 @@ release APK ships the two ARM ABIs), and the C fallback is correct, only slower.
 
 It is safe against the Java it sits next to: main's JNI registers exactly the eleven native methods
 this AAR's `Dav1dDecoder` declares, `releaseUnusedInputBuffers` included, with identical signatures,
-and every field and method it looks up exists in media3-decoder 1.11.0.
+and every field and method it looks up exists in media3-decoder 1.11.0 and 1.11.1 (identical classes).
 
 **Delete this section** when upstream ships a release with the 10-bit path and the AARs are next taken
 from moneytoo/Player - at that point `git checkout <commit> -- app/libs/lib-*.aar` puts the file back
